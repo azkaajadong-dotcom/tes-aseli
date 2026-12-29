@@ -1,0 +1,760 @@
+@import "tailwindcss";
+
+/* Dark mode is class-driven (next-themes sets `.dark` on <html>). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   KARSAVENA design tokens
+   Raw values live in --k-* custom properties and switch per theme.
+   Components never use raw hex values: they use the semantic utilities
+   generated from the @theme block below (bg-surface, text-fg-secondary, ...).
+   See DESIGN.md for usage rules.
+
+   Palette (redesign):
+   - Dark:  #080E1A / #0B1424 / #101B2D foundations, #1677E8 electric blue accent, #FFFFFF text.
+   - Light: #F7F9FC / #FFFFFF foundations, #EAF2FF / #DCEBFF soft blue surfaces,
+            #111827 primary text, #64748B-family secondary text.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --k-canvas: #f7f9fc; /* app background */
+  --k-chrome: #eef4ff; /* sidebar / second neutral layer (soft blue) */
+  --k-surface: #ffffff; /* cards, panels */
+  --k-raised: #ffffff; /* popovers, menus, dialogs */
+  --k-sunken: #eef3f9; /* wells, table headers, code */
+  --k-hover: #edf2f9; /* hover on canvas/surface */
+  --k-hover-raised: #e9eff8; /* hover inside menus/popovers */
+  --k-hover-chrome: #e2ecff; /* hover inside the sidebar */
+  --k-selected: #dcebff; /* current nav item, selected rows */
+  --k-selection: #b6d3ff; /* text selection */
+  --k-scrollbar: #c3d0e0;
+
+  /* Borders */
+  --k-border: #e3e9f2; /* dividers, card outlines (decorative) */
+  --k-border-strong: #cfd9e6; /* hover outlines, emphasized dividers */
+  --k-border-control: #74879e; /* form control boundaries — ≥3:1 on canvas, surface, soft blue */
+  --k-border-ai: #6faeee; /* dashed outline of AI proposals */
+
+  /* Text */
+  --k-fg: #111827; /* primary text — 16.8:1 on canvas */
+  --k-fg-secondary: #5b6779; /* secondary text — ≥4.7:1 on surface, canvas, sunken, chrome, selected */
+  --k-fg-muted: #74818d; /* disabled + decorative only (3.99:1) */
+  --k-fg-inverse: #ffffff;
+
+  /* Brand blue */
+  --k-brand: #146bd4; /* links, icons, indicators — 5.1:1 on white, 4.9:1 on canvas */
+  --k-brand-solid: #1470de; /* primary button fill — white text 4.77:1 */
+  --k-brand-solid-hover: #1163c9;
+  --k-brand-solid-active: #0e57b3;
+  --k-on-brand: #ffffff;
+  --k-brand-soft: #dcebff; /* selected / active backgrounds */
+  --k-brand-soft-hover: #c9e0ff;
+  --k-brand-soft-fg: #17509c; /* text on brand-soft — 6.5:1 */
+  --k-brand-subtle: #eaf2ff; /* soft blue tint — AI proposal background, info wells */
+  --k-sky: #b4d2f5; /* decorative fills, tracks, edges */
+  --k-ring: #1677e8; /* focus ring — 4.3:1 on white */
+
+  /* Status (semantic, only where they carry meaning) */
+  --k-success: #1f6b4c;
+  --k-success-soft: #e6f5ef;
+  --k-success-border: #b5e2d2;
+  --k-warning: #8a5a0b;
+  --k-warning-soft: #fdf1e4;
+  --k-warning-border: #f7d8bd;
+  --k-danger: #b4232c;
+  --k-danger-solid: #b4232c;
+  --k-danger-solid-hover: #9a1d25;
+  --k-danger-soft: #fcebef;
+  --k-danger-border: #f1c9d5;
+  --k-info: #146bd4;
+  --k-info-soft: #eaf2ff;
+  --k-info-border: #b4d2f5;
+
+  /* Category tints — cool, blue-family supporting colors (≈10% of the UI).
+     Names are kept for compatibility; the values map peach → slate, pink → periwinkle. */
+  --k-tint-sky: #dcebff;
+  --k-tint-sky-subtle: #eef4ff;
+  --k-tint-sky-fg: #17509c;
+  --k-tint-lavender: #e0e7ff; /* lilac */
+  --k-tint-lavender-subtle: #f0f2ff;
+  --k-tint-lavender-fg: #34479a;
+  --k-tint-mint: #d2eef3; /* teal */
+  --k-tint-mint-subtle: #eaf7f9;
+  --k-tint-mint-fg: #12596b;
+  --k-tint-peach: #dde6f2; /* slate */
+  --k-tint-peach-subtle: #eff3f9;
+  --k-tint-peach-fg: #2e4763;
+  --k-tint-pink: #e4e9f8; /* periwinkle */
+  --k-tint-pink-subtle: #f2f4fb;
+  --k-tint-pink-fg: #34458a;
+
+  /* Elevation — blue-tinted shadows */
+  --k-shadow-xs: 0 1px 2px 0 rgb(16 40 80 / 0.06);
+  --k-shadow-sm: 0 2px 4px -1px rgb(16 40 80 / 0.07), 0 1px 2px -1px rgb(16 40 80 / 0.05);
+  --k-shadow-md: 0 10px 24px -8px rgb(16 40 80 / 0.16), 0 2px 6px -2px rgb(16 40 80 / 0.08);
+  --k-shadow-lg: 0 24px 56px -16px rgb(10 30 70 / 0.3), 0 8px 18px -8px rgb(10 30 70 / 0.16);
+  --k-shadow-brand: 0 10px 24px -10px rgb(20 107 212 / 0.55), 0 2px 6px -2px rgb(20 107 212 / 0.3);
+  --k-glow: 0 0 0 1px rgb(22 119 232 / 0.14), 0 0 26px -6px rgb(22 119 232 / 0.45);
+  --k-scrim: rgb(8 18 36 / 0.42);
+
+  /* Brand mark — fixed across themes */
+  --k-logo-from: #2a86f2;
+  --k-logo-to: #0f5bbf;
+
+  /* Ambient background layers (fixed, behind all content) */
+  --k-ambient-1: rgb(22 119 232 / 0.13);
+  --k-ambient-2: rgb(98 181 255 / 0.18);
+  --k-ambient-3: rgb(118 150 255 / 0.11);
+  --k-ambient-4: rgb(187 215 255 / 0.22);
+
+  /* Liquid Glass (selective: chrome, menus, dialogs, floating controls) */
+  --k-glass-fill: linear-gradient(180deg, rgb(255 255 255 / 0.8), rgb(255 255 255 / 0.62));
+  --k-glass-fill-strong: rgb(255 255 255 / 0.92);
+  --k-glass-chip: linear-gradient(180deg, rgb(255 255 255 / 0.72), rgb(255 255 255 / 0.52));
+  --k-glass-border: rgb(255 255 255 / 0.8);
+  --k-glass-outline: rgb(17 24 39 / 0.08);
+  --k-glass-highlight: rgb(255 255 255 / 0.95);
+  --k-glass-shadow: 0 14px 34px -18px rgb(16 40 80 / 0.34), 0 2px 6px -2px rgb(16 40 80 / 0.08);
+  --k-glass-shadow-strong: 0 28px 64px -24px rgb(10 30 70 / 0.38), 0 6px 16px -8px rgb(10 30 70 / 0.16);
+}
+
+.dark {
+  color-scheme: dark;
+
+  --k-canvas: #0b1424;
+  --k-chrome: #080e1a;
+  --k-surface: #101b2d;
+  --k-raised: #16243a;
+  --k-sunken: #0c1626;
+  --k-hover: #172640;
+  --k-hover-raised: #1e2f49;
+  --k-hover-chrome: #111e33;
+  --k-selected: #123a6b;
+  --k-selection: #1f4f8c;
+  --k-scrollbar: #2e4568;
+
+  --k-border: #22344f;
+  --k-border-strong: #2e4568;
+  --k-border-control: #5c7290;
+  --k-border-ai: #2f6aa8;
+
+  --k-fg: #ffffff;
+  --k-fg-secondary: #a9b8cc; /* 9.1:1 on canvas, 8.6:1 on surface, 5.6:1 on selected */
+  --k-fg-muted: #7489a5; /* disabled + decorative only */
+  --k-fg-inverse: #0b1424;
+
+  --k-brand: #4ca3ff; /* 7.3:1 on chrome, 6.6:1 on surface */
+  --k-brand-solid: #1673de; /* white text 4.6:1 */
+  --k-brand-solid-hover: #1268cc;
+  --k-brand-solid-active: #0f59b8;
+  --k-on-brand: #ffffff;
+  --k-brand-soft: #123a6b;
+  --k-brand-soft-hover: #164a86;
+  --k-brand-soft-fg: #bbdcff;
+  --k-brand-subtle: #0e1d33;
+  --k-sky: #24558a;
+  --k-ring: #1677e8;
+
+  --k-success: #74d3a8;
+  --k-success-soft: #0f2a22;
+  --k-success-border: #1f5240;
+  --k-warning: #f2b86b;
+  --k-warning-soft: #2b2010;
+  --k-warning-border: #5c4321;
+  --k-danger: #ff8f8f;
+  --k-danger-solid: #c93b42;
+  --k-danger-solid-hover: #b0323a;
+  --k-danger-soft: #2e1418;
+  --k-danger-border: #5e2a31;
+  --k-info: #62b5ff;
+  --k-info-soft: #0f1d33;
+  --k-info-border: #24558a;
+
+  /* Dark: tints stay in the blue family — no pastel hues as prominent accents. */
+  --k-tint-sky: #123a6b;
+  --k-tint-sky-subtle: #0e1d33;
+  --k-tint-sky-fg: #bbdcff;
+  --k-tint-lavender: #1b2b52;
+  --k-tint-lavender-subtle: #111a33;
+  --k-tint-lavender-fg: #c3cffa;
+  --k-tint-mint: #12333f;
+  --k-tint-mint-subtle: #0f1b2d;
+  --k-tint-mint-fg: #a9dcea;
+  --k-tint-peach: #1c2e47;
+  --k-tint-peach-subtle: #141f31;
+  --k-tint-peach-fg: #c7d5e8;
+  --k-tint-pink: #1c2a4d;
+  --k-tint-pink-subtle: #121a30;
+  --k-tint-pink-fg: #c2cdf2;
+
+  --k-shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+  --k-shadow-sm: 0 2px 4px -1px rgb(0 0 0 / 0.5), 0 1px 2px -1px rgb(0 0 0 / 0.35);
+  --k-shadow-md: 0 12px 28px -10px rgb(0 0 0 / 0.65), 0 2px 6px -2px rgb(0 0 0 / 0.4);
+  --k-shadow-lg: 0 28px 60px -16px rgb(0 0 0 / 0.8), 0 10px 20px -10px rgb(0 0 0 / 0.5);
+  --k-shadow-brand: 0 12px 30px -10px rgb(22 119 232 / 0.6), 0 0 0 1px rgb(76 163 255 / 0.22);
+  --k-glow: 0 0 0 1px rgb(76 163 255 / 0.2), 0 0 30px -6px rgb(22 119 232 / 0.6);
+  --k-scrim: rgb(3 6 14 / 0.7);
+
+  --k-ambient-1: rgb(22 119 232 / 0.3);
+  --k-ambient-2: rgb(28 84 196 / 0.32);
+  --k-ambient-3: rgb(76 163 255 / 0.14);
+  --k-ambient-4: rgb(18 58 107 / 0.34);
+
+  --k-glass-fill: linear-gradient(180deg, rgb(24 40 66 / 0.74), rgb(13 24 42 / 0.62));
+  --k-glass-fill-strong: rgb(22 36 58 / 0.92);
+  --k-glass-chip: linear-gradient(180deg, rgb(30 47 73 / 0.72), rgb(18 30 50 / 0.58));
+  --k-glass-border: rgb(255 255 255 / 0.1);
+  --k-glass-outline: rgb(0 0 0 / 0.55);
+  --k-glass-highlight: rgb(255 255 255 / 0.1);
+  --k-glass-shadow: 0 20px 48px -20px rgb(0 0 0 / 0.8), 0 0 0 1px rgb(76 163 255 / 0.06);
+  --k-glass-shadow-strong: 0 32px 72px -24px rgb(0 0 0 / 0.85), 0 0 0 1px rgb(76 163 255 / 0.08);
+}
+
+@theme inline {
+  /* Only semantic colors exist — Tailwind's default palette is removed on purpose. */
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-black: #000000;
+
+  --color-canvas: var(--k-canvas);
+  --color-chrome: var(--k-chrome);
+  --color-surface: var(--k-surface);
+  --color-raised: var(--k-raised);
+  --color-sunken: var(--k-sunken);
+  --color-hover: var(--k-hover);
+  --color-hover-raised: var(--k-hover-raised);
+  --color-hover-chrome: var(--k-hover-chrome);
+  --color-selected: var(--k-selected);
+  --color-scrim: var(--k-scrim);
+
+  --color-border: var(--k-border);
+  --color-border-strong: var(--k-border-strong);
+  --color-border-control: var(--k-border-control);
+  --color-border-ai: var(--k-border-ai);
+
+  --color-fg: var(--k-fg);
+  --color-fg-secondary: var(--k-fg-secondary);
+  --color-fg-muted: var(--k-fg-muted);
+  --color-fg-inverse: var(--k-fg-inverse);
+
+  --color-brand: var(--k-brand);
+  --color-brand-solid: var(--k-brand-solid);
+  --color-brand-solid-hover: var(--k-brand-solid-hover);
+  --color-brand-solid-active: var(--k-brand-solid-active);
+  --color-on-brand: var(--k-on-brand);
+  --color-brand-soft: var(--k-brand-soft);
+  --color-brand-soft-hover: var(--k-brand-soft-hover);
+  --color-brand-soft-fg: var(--k-brand-soft-fg);
+  --color-brand-subtle: var(--k-brand-subtle);
+  --color-sky: var(--k-sky);
+  --color-ring: var(--k-ring);
+
+  --color-success: var(--k-success);
+  --color-success-soft: var(--k-success-soft);
+  --color-success-border: var(--k-success-border);
+  --color-warning: var(--k-warning);
+  --color-warning-soft: var(--k-warning-soft);
+  --color-warning-border: var(--k-warning-border);
+  --color-danger: var(--k-danger);
+  --color-danger-solid: var(--k-danger-solid);
+  --color-danger-solid-hover: var(--k-danger-solid-hover);
+  --color-danger-soft: var(--k-danger-soft);
+  --color-danger-border: var(--k-danger-border);
+  --color-info: var(--k-info);
+  --color-info-soft: var(--k-info-soft);
+  --color-info-border: var(--k-info-border);
+
+  --color-tint-sky: var(--k-tint-sky);
+  --color-tint-sky-subtle: var(--k-tint-sky-subtle);
+  --color-tint-sky-fg: var(--k-tint-sky-fg);
+  --color-tint-lavender: var(--k-tint-lavender);
+  --color-tint-lavender-subtle: var(--k-tint-lavender-subtle);
+  --color-tint-lavender-fg: var(--k-tint-lavender-fg);
+  --color-tint-mint: var(--k-tint-mint);
+  --color-tint-mint-subtle: var(--k-tint-mint-subtle);
+  --color-tint-mint-fg: var(--k-tint-mint-fg);
+  --color-tint-peach: var(--k-tint-peach);
+  --color-tint-peach-subtle: var(--k-tint-peach-subtle);
+  --color-tint-peach-fg: var(--k-tint-peach-fg);
+  --color-tint-pink: var(--k-tint-pink);
+  --color-tint-pink-subtle: var(--k-tint-pink-subtle);
+  --color-tint-pink-fg: var(--k-tint-pink-fg);
+
+  /* Typography — Plus Jakarta Sans, fallback Inter */
+  --font-sans: var(--font-jakarta), var(--font-inter), "Inter", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
+
+  /* Line-height is unitless on purpose: it follows the font size, so a size step
+     (sm:text-display → lg:text-hero) never inherits the smaller size's line box. */
+  --text-hero: 3.75rem;
+  --text-hero--line-height: 1.1;
+  --text-hero--font-weight: 700;
+  --text-hero--letter-spacing: -0.032em;
+  --text-display: 2.5rem;
+  --text-display--line-height: 1.1;
+  --text-display--font-weight: 700;
+  --text-display--letter-spacing: -0.026em;
+  --text-h1: 1.75rem;
+  --text-h1--line-height: 2.25rem;
+  --text-h1--font-weight: 700;
+  --text-h1--letter-spacing: -0.018em;
+  --text-h2: 1.375rem;
+  --text-h2--line-height: 1.875rem;
+  --text-h2--font-weight: 600;
+  --text-h2--letter-spacing: -0.012em;
+  --text-h3: 1.125rem;
+  --text-h3--line-height: 1.625rem;
+  --text-h3--font-weight: 600;
+  --text-h4: 1rem;
+  --text-h4--line-height: 1.5rem;
+  --text-h4--font-weight: 600;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.375rem;
+  --text-small: 0.8125rem;
+  --text-small--line-height: 1.25rem;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
+
+  /* Radius — 8 / 12 / 16 / 20 / 24 / pill */
+  --radius-xs: 0.375rem;
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.25rem;
+  --radius-2xl: 1.5rem;
+
+  /* Elevation */
+  --shadow-*: initial;
+  --shadow-xs: var(--k-shadow-xs);
+  --shadow-sm: var(--k-shadow-sm);
+  --shadow-md: var(--k-shadow-md);
+  --shadow-lg: var(--k-shadow-lg);
+  --shadow-brand: var(--k-shadow-brand);
+  --shadow-glow: var(--k-glow);
+
+  /* Motion */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out-soft: cubic-bezier(0.45, 0, 0.25, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --animate-fade-in: k-fade-in 180ms var(--ease-out-expo);
+  --animate-fade-out: k-fade-out 120ms ease-in;
+  --animate-pop-in: k-pop-in 200ms var(--ease-out-expo);
+  --animate-pop-out: k-pop-out 130ms ease-in;
+  --animate-dialog-in: k-dialog-in 280ms var(--ease-out-expo);
+  --animate-dialog-out: k-dialog-out 150ms ease-in;
+  --animate-sheet-in-right: k-sheet-in-right 300ms var(--ease-out-expo);
+  --animate-sheet-out-right: k-sheet-out-right 200ms ease-in;
+  --animate-sheet-in-left: k-sheet-in-left 300ms var(--ease-out-expo);
+  --animate-sheet-out-left: k-sheet-out-left 200ms ease-in;
+  --animate-sheet-in-bottom: k-sheet-in-bottom 300ms var(--ease-out-expo);
+  --animate-sheet-out-bottom: k-sheet-out-bottom 200ms ease-in;
+  --animate-accordion-down: k-accordion-down 210ms var(--ease-out-expo);
+  --animate-accordion-up: k-accordion-up 160ms ease-in;
+  --animate-collapsible-down: k-collapsible-down 210ms var(--ease-out-expo);
+  --animate-collapsible-up: k-collapsible-up 160ms ease-in;
+  --animate-shimmer: k-shimmer 1.6s ease-in-out infinite;
+  --animate-ambient: k-ambient-drift 18s ease-in-out infinite alternate;
+  --animate-rise: k-rise 640ms var(--ease-out-expo) both;
+}
+
+@keyframes k-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes k-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes k-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+@keyframes k-pop-out {
+  to {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.98);
+  }
+}
+@keyframes k-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+}
+@keyframes k-dialog-out {
+  to {
+    opacity: 0;
+    transform: translateY(5px) scale(0.98);
+  }
+}
+@keyframes k-accordion-down {
+  from {
+    height: 0;
+  }
+  to {
+    height: var(--radix-accordion-content-height);
+  }
+}
+@keyframes k-accordion-up {
+  from {
+    height: var(--radix-accordion-content-height);
+  }
+  to {
+    height: 0;
+  }
+}
+@keyframes k-collapsible-down {
+  from {
+    height: 0;
+  }
+  to {
+    height: var(--radix-collapsible-content-height);
+  }
+}
+@keyframes k-collapsible-up {
+  from {
+    height: var(--radix-collapsible-content-height);
+  }
+  to {
+    height: 0;
+  }
+}
+@keyframes k-sheet-in-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes k-sheet-out-right {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes k-sheet-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+}
+@keyframes k-sheet-out-left {
+  to {
+    transform: translateX(-100%);
+  }
+}
+@keyframes k-sheet-in-bottom {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes k-sheet-out-bottom {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes k-shimmer {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+/* One authored entrance used by hero content (staggered with --k-delay). */
+@keyframes k-rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes k-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(22px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+/* Slow ambient light drift — transform only, pauses under reduced motion. */
+@keyframes k-ambient-drift {
+  0% {
+    transform: translate3d(-1.5%, -1%, 0) scale(1.03);
+  }
+  50% {
+    transform: translate3d(1.2%, 0.8%, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(-0.5%, 1.5%, 0) scale(1.04);
+  }
+}
+
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-border);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    background-color: var(--color-canvas);
+    scrollbar-color: var(--k-scrollbar) transparent;
+  }
+
+  body {
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  /*
+   * Ambient background: one fixed layer of layered radial glows behind all content.
+   * Pages must not paint an opaque bg-canvas over it — use translucent surfaces or none.
+   */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: -12%;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(42rem 30rem at 9% 0%, var(--k-ambient-1), transparent 62%),
+      radial-gradient(38rem 30rem at 94% 6%, var(--k-ambient-2), transparent 60%),
+      radial-gradient(46rem 34rem at 50% 108%, var(--k-ambient-3), transparent 64%),
+      radial-gradient(64rem 26rem at 50% 52%, var(--k-ambient-4), transparent 72%);
+    animation: k-ambient-drift 18s ease-in-out infinite alternate;
+    will-change: transform;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  ::selection {
+    background-color: var(--k-selection);
+  }
+
+  input,
+  textarea,
+  [contenteditable] {
+    caret-color: var(--color-brand);
+  }
+
+  a {
+    text-underline-offset: 3px;
+  }
+
+  /* One focus language everywhere: 2px ring + 2px offset (≥3:1 on all surfaces). */
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  summary {
+    cursor: pointer;
+  }
+
+  /* Tabular numerals for counts, dates and versions. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /*
+   * Technical identifiers (trace IDs, codes): tabular figures with a slashed zero
+   * so 0 reads differently from O. Inter ships the "zero" feature; fall back to
+   * the mono stack elsewhere.
+   */
+  .code-id {
+    font-family: var(--font-inter), "Inter", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-feature-settings: "zero" 1, "tnum" 1;
+    letter-spacing: 0.01em;
+  }
+
+  /* Hide the native search clear button; SearchInput renders its own. */
+  input[type="search"]::-webkit-search-cancel-button {
+    appearance: none;
+  }
+}
+
+@layer components {
+  /* ------------------------------------------------------------------
+     Liquid Glass — selective materials.
+     Only for the floating layer: navigation chrome, menus, dialogs,
+     selected controls, floating controls and a few CTAs.
+     Never on long-form text, content cards, tables or form fields.
+     ------------------------------------------------------------------ */
+  .glass {
+    background: var(--k-glass-fill);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid var(--k-glass-border);
+    box-shadow:
+      inset 0 1px 0 var(--k-glass-highlight),
+      0 0 0 1px var(--k-glass-outline),
+      var(--k-glass-shadow);
+  }
+
+  /* Menus, popovers, dialogs, sheets: heavier wash so text stays legible over any content. */
+  .glass-strong {
+    background: var(--k-glass-fill-strong);
+    -webkit-backdrop-filter: blur(26px) saturate(170%);
+    backdrop-filter: blur(26px) saturate(170%);
+    border: 1px solid var(--k-glass-border);
+    box-shadow:
+      inset 0 1px 0 var(--k-glass-highlight),
+      0 0 0 1px var(--k-glass-outline),
+      var(--k-glass-shadow-strong);
+  }
+
+  /* Small, repeated glass: theme switchers, docked toolbars, floating chips. */
+  .glass-chip {
+    background: var(--k-glass-chip);
+    -webkit-backdrop-filter: blur(12px) saturate(150%);
+    backdrop-filter: blur(12px) saturate(150%);
+    border: 1px solid var(--k-glass-border);
+    box-shadow:
+      inset 0 1px 0 var(--k-glass-highlight),
+      0 0 0 1px var(--k-glass-outline),
+      0 6px 16px -10px rgb(16 40 80 / 0.3);
+  }
+
+  /* Top bars: full-bleed glass with a single bottom edge. */
+  .glass-bar {
+    background: var(--k-glass-fill);
+    -webkit-backdrop-filter: blur(20px) saturate(170%);
+    backdrop-filter: blur(20px) saturate(170%);
+    border-bottom: 1px solid var(--k-glass-border);
+    box-shadow:
+      inset 0 1px 0 var(--k-glass-highlight),
+      0 1px 0 0 var(--k-glass-outline),
+      0 10px 30px -22px rgb(10 30 70 / 0.35);
+  }
+
+  /* Sidebar: glass along the left edge with a right hairline. */
+  .glass-side {
+    background: var(--k-glass-chip);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    backdrop-filter: blur(20px) saturate(160%);
+    border-right: 1px solid var(--k-glass-border);
+    box-shadow: inset 1px 0 0 var(--k-glass-highlight), 1px 0 0 var(--k-glass-outline), 16px 0 40px -30px rgb(10 30 70 / 0.35);
+  }
+
+  /* Fallback: without backdrop-filter the surfaces become solid raised panels. */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .glass,
+    .glass-strong,
+    .glass-chip,
+    .glass-bar,
+    .glass-side {
+      background: var(--k-raised);
+    }
+  }
+
+  /* Staggered hero entrance. Set --k-delay on the element; transform + opacity only. */
+  .k-rise {
+    animation: k-rise 680ms var(--ease-out-expo) both;
+    animation-delay: var(--k-delay, 0ms);
+  }
+  .k-reveal {
+    animation: k-reveal 820ms var(--ease-out-expo) both;
+    animation-delay: var(--k-delay, 0ms);
+  }
+
+  /* Brand tile: rounded gradient square behind the K glyph. */
+  .brand-tile {
+    background-image: radial-gradient(120% 90% at 22% 14%, rgb(255 255 255 / 0.3), transparent 58%),
+      linear-gradient(170deg, var(--k-logo-from), var(--k-logo-to));
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), inset 0 0 0 1px rgb(255 255 255 / 0.12), 0 8px 18px -8px rgb(15 91 191 / 0.55);
+  }
+
+  /* Soft blue-tinted gradient used on primary CTAs and highlighted surfaces. */
+  .cta-blue {
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 0.16), rgb(255 255 255 / 0) 55%),
+      linear-gradient(180deg, var(--k-brand-solid), var(--k-brand-solid));
+  }
+}
+
+/* Users who ask for less transparency get solid surfaces. */
+@media (prefers-reduced-transparency: reduce) {
+  .glass,
+  .glass-strong,
+  .glass-chip,
+  .glass-bar,
+  .glass-side {
+    background: var(--k-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Theme changes cross-fade through the View Transitions API (see theme-select.tsx). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 360ms;
+  animation-timing-function: var(--ease-in-out-soft);
+}
+::view-transition {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  body::before {
+    animation: none !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+/* React Flow theme bridge (lineage graph). */
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-node-border-radius: var(--radius-md);
+  --xy-edge-stroke-default: var(--k-border-control);
+  --xy-edge-stroke-selected-default: var(--k-ring);
+  --xy-minimap-background-color-default: var(--k-surface);
+  --xy-minimap-mask-background-color-default: rgb(120 140 160 / 0.12);
+  --xy-controls-button-background-color-default: var(--k-raised);
+  --xy-controls-button-background-color-hover-default: var(--k-hover-raised);
+  --xy-controls-button-color-default: var(--k-fg);
+  --xy-controls-button-border-color-default: var(--k-border);
+  --xy-attribution-background-color-default: transparent;
+}

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="KARSAVENA app icon">
+  <title>KARSAVENA application icon</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0C45D7"/>
+      <stop offset="0.5" stop-color="#02134D"/>
+      <stop offset="1" stop-color="#010E39"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.18" cy="0.14" r="0.85">
+      <stop offset="0" stop-color="#2F7BFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#2F7BFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="118" fill="url(#tile)"/>
+  <rect width="512" height="512" rx="118" fill="url(#glow)"/>
+  <rect x="2" y="2" width="508" height="508" rx="116" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4"/>
+  <g transform="translate(256 256) scale(1.22) translate(-207 -188.5)">
+    <path d="M71 198 L78 198 C96 198 110 210 121 230 L121 233 L71 284 Z" fill="#0a58f0"/>
+    <path d="M142 208 C151 198 165 192 184 192 L210 192 C228 192 244 200 256 212 C265 220 272 229 278 238 C294 253 318 274 343 302 Q345 304 340 304 L283 304 C275 296 266 288 257 280 C246 270 236 260 228 252 C223 247 219 243 216 241 C210 233 204 225 196 218 C188 211 176 207 166 204 C158 202 149 203 142 208 Z" fill="#5aacfe"/>
+    <path d="M123 231 L125 233 L125 294 C125 301 118 308 110 308 L89 308 C79 308 71 300 71 289 C71 286 72 284 74 281 L119 233 C120 231 122 231 123 231 Z" fill="#5aacfe"/>
+    <path d="M124 241 C124 231 129 220 137 213 C144 207 154 205 164 205 C179 205 191 214 201 226 C208 234 214 241 221 247 C214 243 206 242 198 243 C190 244 184 246 179 251 L121 302 C123 297 124 292 124 287 Z" fill="#0a58f0"/>
+    <path d="M71 97 C71 79 86 69 101 69 L123 69 L123 140 C123 166 104 186 71 194 Z" fill="#5aacfe"/>
+    <path d="M245 70 L315 70 Q318 70 318 73 L213 174 C208 180 200 185 180 185 C160 185 136 172 130 154 C137 153 144 152 151 150 L245 70 Z" fill="#2f83fa"/>
+  </g>
+</svg>
