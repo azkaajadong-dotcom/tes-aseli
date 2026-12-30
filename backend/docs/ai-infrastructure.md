@@ -177,11 +177,57 @@ configure provider-side spending limits as an additional control.
 Every paid call passes through `runProviderPreflight` before any reservation
 or outbound request. A failure throws a safe `AI_UNAVAILABLE` AppError and no
 provider request is made:
-- `NEXROUTER_API_KEY` missing;
+- no usable provider account: neither `NEXROUTER_API_KEY` (reason
+  `missing_api_key`, historical) nor an enabled entry in `NEXROUTER_ACCOUNTS`
+  (reason `no_usable_provider_account`);
 - model not configured (thrown earlier by model resolution);
 - required JSON capability not supported and not conservatively available;
 - `SUPABASE_SERVICE_ROLE_KEY` / admin client unavailable (usage logging);
 - pricing unknown for primary or fallback model.
+
+## Multi-account configuration (Phase A — identity only, failover OFF)
+
+`NEXROUTER_ACCOUNTS` is an optional server-only JSON array of operator
+configured accounts: `[{"id":"primary","apiKey":"…","enabled":true}]`.
+`id` is an opaque lowercase label (never an email, name or secret) and must
+be unique; `enabled` defaults to true (false excludes it from routing).
+When `NEXROUTER_ACCOUNTS` is set it is authoritative and the legacy
+`NEXROUTER_API_KEY` is ignored for routing; when unset, `NEXROUTER_API_KEY`
+becomes the single account `"default"` (fully backward compatible).
+`getNexRouterConfig().apiKey` remains populated (first enabled account or
+legacy key) for existing callers and the live test.
+
+Account pinning: `resolveAccountPlan()` runs ONCE per logical request (after
+preflight, before the quota reservation, inside the idempotency-guarded
+`run()`), pinning the first enabled account. Every attempt of that request —
+retry, model fallback and the structured-output correction invocation — stays
+on the pinned account. The correction invocation reuses the account id of the
+first successful outcome and has `failoverMax = 0` (no hidden account
+rotation). Idempotent replays never resolve or record an account.
+
+Phase A does **not** enable account failover: the effective failover budget
+is 0, no account state table exists, and no HTTP status triggers a switch to
+another account. Failover remains gated on verified NexRouter billing
+semantics (separate phase).
+
+Budget reservation formula (with `accountFailoverMax = F`, per logical
+request, added OUTSIDE the invocations multiplier):
+
+```
+reserved = ceil_micro_usd( I * ((1 + R) * P + Q) + F * max(P, Q) )
+```
+
+`I` = invocations (1 or 2), `R` = maxRetries, `P`/`Q` = per-attempt primary /
+fallback estimate. With `F = 0` this is numerically identical to the previous
+formula. It bounds the number of attempts based on an estimate — it is not a
+guarantee of the maximum actual provider cost (see the token-estimation
+limits above).
+
+Ledger: migration 0041 adds `provider_account_id`, `account_failover_used`
+and `account_failover_from` to `ai_usage_logs` (nullable / default false,
+opaque labels only — no keys). They are immutable on finalization and
+preserved on FK cascade updates (trigger uses `IS DISTINCT FROM`), so older
+code stays compatible after the migration.
 
 ## Durable attempt lifecycle
 

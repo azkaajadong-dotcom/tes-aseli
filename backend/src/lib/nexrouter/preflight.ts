@@ -1,6 +1,6 @@
 import "server-only";
 import { AppError } from "@/lib/errors/app-error";
-import { getNexRouterConfig } from "@/lib/nexrouter/config";
+import { getNexRouterConfig, getNexRouterAccountConfig } from "@/lib/nexrouter/config";
 import { getModelCapabilities } from "@/lib/nexrouter/models";
 import { estimateBudgetReservation } from "@/lib/nexrouter/pricing";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -8,10 +8,11 @@ import type { ResolvedModel } from "@/lib/nexrouter/models";
 import type { ModelCapabilities } from "@/lib/nexrouter/types";
 
 /**
- * Provider preflight (Phase 4A.6).
+ * Provider preflight (Phase 4A.6, extended for Phase A multi-account).
  *
  * Every mandatory prerequisite is verified BEFORE any paid provider call:
- *  1. NEXROUTER_API_KEY is configured.
+ *  1. A provider account is configured (NEXROUTER_ACCOUNTS with at least one
+ *     enabled entry, or the legacy NEXROUTER_API_KEY as account "default").
  *  2. The selected model is configured (resolved by the caller; missing model
  *     throws ModelNotConfiguredError before this runs).
  *  3. Required model capabilities are known or conservatively supported.
@@ -22,12 +23,17 @@ import type { ModelCapabilities } from "@/lib/nexrouter/types";
  *  6. A conservative worst-case estimated cost can be computed for the
  *     reservation (returned to the caller, which reserves it atomically).
  *
+ * Phase A: account failover is OFF (effective failover budget F = 0), so the
+ * reservation formula is numerically identical to the previous single-account
+ * formula. No provider account state table is read.
+ *
  * A failure here throws a safe AppError and guarantees no outbound provider
  * request is made.
  */
 
 export type PreflightFailure =
   | "missing_api_key"
+  | "no_usable_provider_account"
   | "unsupported_capabilities"
   | "logging_unavailable"
   | "pricing_unavailable";
@@ -59,9 +65,17 @@ export function runProviderPreflight(input: {
   invocations: number;
 }): PreflightResult {
   const config = getNexRouterConfig();
-  if (!config.apiKey) {
+  if (config.accounts.length === 0) {
+    const accountConfig = getNexRouterAccountConfig();
+    // Legacy compatibility: when neither NEXROUTER_ACCOUNTS nor
+    // NEXROUTER_API_KEY is set, keep reporting the historical reason
+    // "missing_api_key". An invalid/empty NEXROUTER_ACCOUNTS reports the new
+    // reason instead.
+    const reason: PreflightFailure = accountConfig.accountsConfigured
+      ? "no_usable_provider_account"
+      : "missing_api_key";
     throw new AiPreflightError(
-      "missing_api_key",
+      reason,
       "AI provider is not configured",
     );
   }
@@ -90,6 +104,9 @@ export function runProviderPreflight(input: {
     maxOutputTokens: input.maxOutputTokens,
     invocations: input.invocations,
     structuredOutput: input.requiresJson,
+    // Phase A: account failover is OFF. The effective failover budget is 0
+    // regardless of the number of configured accounts.
+    accountFailoverMax: 0,
   });
   if (!estimate) {
     // Unknown pricing for the primary or fallback model: refuse to call the

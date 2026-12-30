@@ -46,7 +46,44 @@ if (REQUIRE_DB && !dbAvailable) {
   );
 }
 
+/**
+ * Migration 0041 adds the multi-account ledger columns. When the local test
+ * database has not been reset with that migration yet, the multi-account
+ * integration tests are explicitly skipped (never silently passed). In
+ * required-DB mode their absence is a hard failure.
+ */
+async function hasMultiAccountLedgerColumns(): Promise<boolean> {
+  if (!dbAvailable) return false;
+  const client = new Client({ connectionString: TEST_DATABASE_URL, connectionTimeoutMillis: 1500 });
+  try {
+    await client.connect();
+    const result = await client.query<{ column_name: string }>(
+      "select column_name from information_schema.columns where table_schema = 'public' and table_name = 'ai_usage_logs' and column_name in ('provider_account_id', 'account_failover_used', 'account_failover_from')",
+    );
+    return result.rows.length === 3;
+  } catch {
+    return false;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+const multiAccountLedgerReady = await hasMultiAccountLedgerColumns();
+
+if (REQUIRE_DB && !multiAccountLedgerReady) {
+  throw new Error(
+    "KARSAVENA_REQUIRE_DB=1 but migration 0041 (multi-account ledger columns) has not been applied to TEST_DATABASE_URL.",
+  );
+}
+
+if (dbAvailable && !multiAccountLedgerReady && !REQUIRE_DB) {
+  console.warn(
+    "[ai-infra] NOT RUN: multi-account ledger tests skipped — migration 0041 is not applied to TEST_DATABASE_URL.",
+  );
+}
+
 const describeDb = REQUIRE_DB ? describe : describe.skipIf(!dbAvailable);
+const describeMultiAccount = describe.skipIf(!dbAvailable || !multiAccountLedgerReady);
 
 describeDb("AI infrastructure database behavior (Phase 4A)", () => {
   const admin = new Client({ connectionString: TEST_DATABASE_URL });
@@ -736,5 +773,232 @@ describeDb("AI infrastructure database behavior (Phase 4A)", () => {
     } finally {
       await admin.query("delete from auth.users where id = $1", [owner]);
     }
+  });
+
+  describeMultiAccount("multi-account ledger (migration 0041)", () => {
+    it("new columns exist, are nullable/defaulted, and existing-style inserts still work", async () => {
+      const owner = await makeUser("ledger-cols-owner");
+      const group = randomUUID();
+      try {
+        // Legacy-style insert (no account columns): defaults apply.
+        const legacy = await admin.query<{
+          id: string;
+          provider_account_id: string | null;
+          account_failover_used: boolean;
+          account_failover_from: string | null;
+        }>(
+          "insert into public.ai_usage_logs (request_group_id, attempt_index, user_id, feature_name, model_id, request_status) values ($1, 0, $2, 'idea_analysis', 'vendor/m', 'started') returning id, provider_account_id, account_failover_used, account_failover_from",
+          [group, owner],
+        );
+        expect(legacy.rows[0]).toMatchObject({
+          provider_account_id: null,
+          account_failover_used: false,
+          account_failover_from: null,
+        });
+
+        // New-style insert with account identity.
+        const withAccount = await admin.query<{ id: string; provider_account_id: string }>(
+          "insert into public.ai_usage_logs (request_group_id, attempt_index, user_id, feature_name, model_id, request_status, provider_account_id, account_failover_used, account_failover_from) values ($1, 1, $2, 'idea_analysis', 'vendor/m', 'started', 'primary', true, 'backup') returning id, provider_account_id",
+          [group, owner],
+        );
+        expect(withAccount.rows[0]?.provider_account_id).toBe("primary");
+
+        // Check constraint rejects overlong / blank account ids.
+        await expect(
+          admin.query(
+            "insert into public.ai_usage_logs (request_group_id, attempt_index, user_id, feature_name, model_id, request_status, provider_account_id) values ($1, 2, $2, 'idea_analysis', 'vendor/m', 'started', $3)",
+            [group, owner, "x".repeat(61)],
+          ),
+        ).rejects.toThrow(/ai_usage_logs_provider_account_id_len/);
+        await expect(
+          admin.query(
+            "insert into public.ai_usage_logs (request_group_id, attempt_index, user_id, feature_name, model_id, request_status, account_failover_from) values ($1, 3, $2, 'idea_analysis', 'vendor/m', 'started', '   ')",
+            [group, owner],
+          ),
+        ).rejects.toThrow(/ai_usage_logs_account_failover_from_len/);
+      } finally {
+        await admin.query("delete from auth.users where id = $1", [owner]);
+      }
+    });
+
+    it("account identity columns are immutable on finalization (IS DISTINCT FROM)", async () => {
+      const owner = await makeUser("ledger-immutable-owner");
+      const group = randomUUID();
+      try {
+        const started = await admin.query<{ id: string }>(
+          "insert into public.ai_usage_logs (request_group_id, attempt_index, user_id, feature_name, model_id, request_status, provider_account_id) values ($1, 0, $2, 'idea_analysis', 'vendor/m', 'started', 'primary') returning id",
+          [group, owner],
+        );
+        const id = started.rows[0]!.id;
+
+        // Changing a non-null account id on finalization is rejected.
+        await expect(
+          admin.query(
+            "update public.ai_usage_logs set request_status = 'success', provider_account_id = 'backup' where id = $1",
+            [id],
+          ),
+        ).rejects.toThrow(/identity fields cannot be changed/);
+
+        // Null -> value on a nullable column must ALSO be rejected (a plain <>
+        // comparison would be NULL and silently pass).
+        await expect(
+          admin.query(
+            "update public.ai_usage_logs set request_status = 'success', account_failover_from = 'backup' where id = $1",
+            [id],
+          ),
+        ).rejects.toThrow(/identity fields cannot be changed/);
+        await expect(
+          admin.query(
+            "update public.ai_usage_logs set request_status = 'success', account_failover_used = true where id = $1",
+            [id],
+          ),
+        ).rejects.toThrow(/identity fields cannot be changed/);
+
+        // Legacy-style finalization that leaves the account columns untouched works.
+        const finalized = await admin.query(
+          "update public.ai_usage_logs set request_status = 'success', finished_at = now() where id = $1 and request_status = 'started' returning id",
+          [id],
+        );
+        expect(finalized.rowCount).toBe(1);
+      } finally {
+        await admin.query("delete from auth.users where id = $1", [owner]);
+      }
+    });
+
+    it("cascade-preservation allows nulling user_id/project_id only when nothing else changes", async () => {
+      const owner = await makeUser("ledger-cascade-only-owner");
+      const project = randomUUID();
+      try {
+        await asUser(owner, "insert into public.projects (id, owner_id, name) values ($1, $2, 'Cascade Only Proj')", [project, owner]);
+        const started = await admin.query<{ id: string }>(
+          "insert into public.ai_usage_logs (request_group_id, attempt_index, user_id, project_id, feature_name, model_id, request_status, provider_account_id, account_failover_used, account_failover_from) values ($1, 0, $2, $3, 'idea_analysis', 'vendor/m', 'started', 'primary', true, 'backup') returning id",
+          [randomUUID(), owner, project],
+        );
+        const id = started.rows[0]!.id;
+
+        // Pure cascade-style NULL of project_id (nothing else changes) is
+        // allowed on a started row and preserves account identity + status.
+        await admin.query("update public.ai_usage_logs set project_id = null where id = $1", [id]);
+        const afterNull = await admin.query<{
+          project_id: string | null;
+          user_id: string | null;
+          request_status: string;
+          provider_account_id: string | null;
+          account_failover_used: boolean;
+          account_failover_from: string | null;
+        }>(
+          "select project_id, user_id, request_status, provider_account_id, account_failover_used, account_failover_from from public.ai_usage_logs where id = $1",
+          [id],
+        );
+        expect(afterNull.rows[0]).toMatchObject({
+          project_id: null,
+          user_id: owner,
+          request_status: "started",
+          provider_account_id: "primary",
+          account_failover_used: true,
+          account_failover_from: "backup",
+        });
+
+        // The same cascade-style transition accompanied by ANY account column
+        // change is rejected as an identity violation (not merely as an
+        // unfinished finalization), even though request_status stays started.
+        await expect(
+          admin.query(
+            "update public.ai_usage_logs set user_id = null, account_failover_from = 'changed' where id = $1",
+            [id],
+          ),
+        ).rejects.toThrow(/identity fields cannot be changed/);
+        await expect(
+          admin.query(
+            "update public.ai_usage_logs set user_id = null, account_failover_used = false where id = $1",
+            [id],
+          ),
+        ).rejects.toThrow(/identity fields cannot be changed/);
+
+        // Row is still intact: only the pure cascade null took effect.
+        const intact = await admin.query<{ user_id: string | null; provider_account_id: string | null }>(
+          "select user_id, provider_account_id from public.ai_usage_logs where id = $1",
+          [id],
+        );
+        expect(intact.rows[0]).toMatchObject({ user_id: owner, provider_account_id: "primary" });
+      } finally {
+        await admin.query("delete from auth.users where id = $1", [owner]).catch(() => {});
+      }
+    });
+
+    it("cascade deletion still nulls user_id/project_id without changing account columns", async () => {
+      const owner = await makeUser("ledger-cascade-owner");
+      const project = randomUUID();
+      const group = randomUUID();
+      try {
+        await asUser(owner, "insert into public.projects (id, owner_id, name) values ($1, $2, 'Cascade Proj')", [project, owner]);
+        const started = await admin.query<{ id: string }>(
+          "insert into public.ai_usage_logs (request_group_id, attempt_index, user_id, project_id, feature_name, model_id, request_status, provider_account_id, account_failover_used, account_failover_from) values ($1, 0, $2, $3, 'idea_analysis', 'vendor/m', 'started', 'primary', true, 'backup') returning id",
+          [group, owner, project],
+        );
+        const id = started.rows[0]!.id;
+
+        // Delete the project: FK cascade sets project_id null. The account
+        // columns must be preserved unchanged.
+        await admin.query("delete from public.projects where id = $1", [project]);
+        const afterProjectDelete = await admin.query<{
+          project_id: string | null;
+          user_id: string | null;
+          provider_account_id: string | null;
+          account_failover_used: boolean;
+          account_failover_from: string | null;
+        }>(
+          "select project_id, user_id, provider_account_id, account_failover_used, account_failover_from from public.ai_usage_logs where id = $1",
+          [id],
+        );
+        expect(afterProjectDelete.rows[0]).toMatchObject({
+          project_id: null,
+          user_id: owner,
+          provider_account_id: "primary",
+          account_failover_used: true,
+          account_failover_from: "backup",
+        });
+
+        // A cascade-style update that also tries to change an account column is
+        // rejected by the cascade-preservation branch.
+        const other = await makeUser("ledger-cascade-other");
+        try {
+          const project2 = randomUUID();
+          await asUser(other, "insert into public.projects (id, owner_id, name) values ($1, $2, 'Cascade Proj 2')", [project2, other]);
+          const row2 = await admin.query<{ id: string }>(
+            "insert into public.ai_usage_logs (request_group_id, attempt_index, user_id, project_id, feature_name, model_id, request_status, provider_account_id) values ($1, 0, $2, $3, 'idea_analysis', 'vendor/m', 'started', 'primary') returning id",
+            [randomUUID(), other, project2],
+          );
+          await expect(
+            admin.query(
+              "update public.ai_usage_logs set project_id = null, provider_account_id = 'changed' where id = $1",
+              [row2.rows[0]!.id],
+            ),
+          ).rejects.toThrow(/identity fields cannot be changed/);
+        } finally {
+          await admin.query("delete from auth.users where id = $1", [other]);
+        }
+
+        // Delete the user: FK cascade sets user_id null, account columns intact.
+        await admin.query("delete from auth.users where id = $1", [owner]);
+        const afterUserDelete = await admin.query<{
+          user_id: string | null;
+          provider_account_id: string | null;
+          account_failover_used: boolean;
+          account_failover_from: string | null;
+        }>(
+          "select user_id, provider_account_id, account_failover_used, account_failover_from from public.ai_usage_logs where id = $1",
+          [id],
+        );
+        expect(afterUserDelete.rows[0]).toMatchObject({
+          user_id: null,
+          provider_account_id: "primary",
+          account_failover_used: true,
+          account_failover_from: "backup",
+        });
+      } finally {
+        await admin.query("delete from auth.users where id = $1", [owner]).catch(() => {});
+      }
+    });
   });
 });

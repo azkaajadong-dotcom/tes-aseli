@@ -30,7 +30,9 @@ vi.mock("@/lib/nexrouter/client", async (importOriginal) => {
         onAttemptStart: (info: unknown) => Promise<string | void>;
         onAttemptFinish: (info: unknown) => Promise<void>;
       };
+      accountPlan?: { pinnedAccountId: string };
     }) => {
+      const planAccount = request.accountPlan?.pinnedAccountId ?? "default";
       // Mirror the real client: the FIRST attempt-start row is persisted
       // BEFORE the outbound provider call (so a failure here prevents it).
       const preIds: Array<string | void> = [];
@@ -42,6 +44,9 @@ vi.mock("@/lib/nexrouter/client", async (importOriginal) => {
             retryCount: 0,
             fallbackUsed: false,
             fallbackFromModel: null,
+            providerAccountId: planAccount,
+            accountFailoverUsed: false,
+            accountFailoverFrom: null,
           }),
         );
       }
@@ -58,6 +63,9 @@ vi.mock("@/lib/nexrouter/client", async (importOriginal) => {
               retryCount: attempt.retryCount,
               fallbackUsed: attempt.fallbackUsed,
               fallbackFromModel: attempt.fallbackFromModel,
+              providerAccountId: (attempt.providerAccountId as string | undefined) ?? planAccount,
+              accountFailoverUsed: (attempt.accountFailoverUsed as boolean | undefined) ?? false,
+              accountFailoverFrom: (attempt.accountFailoverFrom as string | null | undefined) ?? null,
             }),
           );
         }
@@ -203,6 +211,9 @@ function attempt(overrides: Partial<ProviderAttemptRecord> = {}): ProviderAttemp
     fallbackFromModel: null,
     errorCode: null,
     finishReason: "stop",
+    providerAccountId: "default",
+    accountFailoverUsed: false,
+    accountFailoverFrom: null,
     ...overrides,
   };
 }
@@ -779,6 +790,249 @@ describe("AI request service (mocked provider)", () => {
       });
       // Unknown spend on attempt 0 -> do not release; settled cost is null.
       expect(completeQuota).toHaveBeenCalledWith(expect.anything(), "res-1", "completed", null);
+    });
+  });
+
+  describe("Phase A multi-account: account pinning and ledger identity", () => {
+    const ACCOUNTS_JSON = JSON.stringify([
+      { id: "primary", apiKey: "test-account-a-key-not-real" },
+      { id: "backup", apiKey: "test-account-b-key-not-real" },
+    ]);
+
+    it("pins the first enabled account once per logical request and records it on every attempt", async () => {
+      process.env.NEXROUTER_ACCOUNTS = ACCOUNTS_JSON;
+      resetServerEnvCache();
+      const { generateText } = await import("@/services/ai.service");
+      createChatCompletion.mockResolvedValue(completion("hello"));
+
+      await generateText(fakeSupabase(), {
+        task: "assistant",
+        system: "s",
+        user: "u",
+        actor: { userId: "user-1", projectId: "proj-1" },
+        promptId: "test.prompt",
+        promptVersion: "1.0.0",
+      });
+
+      expect(createChatCompletion).toHaveBeenCalledTimes(1);
+      const request = createChatCompletion.mock.calls[0]![0] as {
+        accountPlan?: { pinnedAccountId: string; candidates: string[]; failoverMax: number };
+      };
+      // Phase A: failover is OFF; candidates contain only the pinned account.
+      expect(request.accountPlan).toEqual({
+        pinnedAccountId: "primary",
+        candidates: ["primary"],
+        failoverMax: 0,
+      });
+      expect(insertedRows).toHaveLength(1);
+      expect(insertedRows[0]).toMatchObject({
+        provider_account_id: "primary",
+        account_failover_used: false,
+        account_failover_from: null,
+      });
+      // Finalization never touches the account identity columns.
+      expect(finalizedRows[0]!.provider_account_id).toBe("primary");
+      expect(finalizedRows[0]!.account_failover_used).toBe(false);
+    });
+
+    it("legacy NEXROUTER_API_KEY mode pins the 'default' account", async () => {
+      const { generateText } = await import("@/services/ai.service");
+      createChatCompletion.mockResolvedValue(completion("hello"));
+
+      await generateText(fakeSupabase(), {
+        task: "assistant",
+        system: "s",
+        user: "u",
+        actor: { userId: "user-1", projectId: "proj-1" },
+        promptId: "test.prompt",
+        promptVersion: "1.0.0",
+      });
+
+      const request = createChatCompletion.mock.calls[0]![0] as {
+        accountPlan?: { pinnedAccountId: string };
+      };
+      expect(request.accountPlan?.pinnedAccountId).toBe("default");
+      expect(insertedRows[0]!.provider_account_id).toBe("default");
+    });
+
+    it("skips disabled accounts when pinning", async () => {
+      process.env.NEXROUTER_ACCOUNTS = JSON.stringify([
+        { id: "primary", apiKey: "test-account-a-key-not-real", enabled: false },
+        { id: "backup", apiKey: "test-account-b-key-not-real" },
+      ]);
+      resetServerEnvCache();
+      const { generateText } = await import("@/services/ai.service");
+      createChatCompletion.mockResolvedValue(completion("hello"));
+
+      await generateText(fakeSupabase(), {
+        task: "assistant",
+        system: "s",
+        user: "u",
+        actor: { userId: "user-1", projectId: "proj-1" },
+        promptId: "test.prompt",
+        promptVersion: "1.0.0",
+      });
+
+      const request = createChatCompletion.mock.calls[0]![0] as {
+        accountPlan?: { pinnedAccountId: string };
+      };
+      expect(request.accountPlan?.pinnedAccountId).toBe("backup");
+      expect(insertedRows[0]!.provider_account_id).toBe("backup");
+    });
+
+    it("fails before quota/provider when NEXROUTER_ACCOUNTS has no enabled account", async () => {
+      process.env.NEXROUTER_ACCOUNTS = JSON.stringify([
+        { id: "primary", apiKey: "test-account-a-key-not-real", enabled: false },
+      ]);
+      resetServerEnvCache();
+      const { generateText } = await import("@/services/ai.service");
+      await expect(
+        generateText(fakeSupabase(), {
+          task: "assistant",
+          system: "s",
+          user: "u",
+          actor: { userId: "user-1", projectId: "proj-1" },
+          promptId: "test.prompt",
+          promptVersion: "1.0.0",
+        }),
+      ).rejects.toMatchObject({ code: "AI_UNAVAILABLE" });
+      expect(createChatCompletion).not.toHaveBeenCalled();
+      expect(consumeQuota).not.toHaveBeenCalled();
+    });
+
+    it("keeps the historical missing_api_key reason when neither key nor accounts are configured", async () => {
+      delete process.env.NEXROUTER_API_KEY;
+      delete process.env.NEXROUTER_ACCOUNTS;
+      resetServerEnvCache();
+      const { generateText } = await import("@/services/ai.service");
+      const adminModule = await import("@/lib/supabase/admin");
+      const spy = vi.spyOn(adminModule, "createSupabaseAdminClient");
+      try {
+        await expect(
+          generateText(fakeSupabase(), {
+            task: "assistant",
+            system: "s",
+            user: "u",
+            actor: { userId: "user-1", projectId: "proj-1" },
+            promptId: "test.prompt",
+            promptVersion: "1.0.0",
+          }),
+        ).rejects.toMatchObject({
+          code: "AI_UNAVAILABLE",
+          cause: { preflight: "missing_api_key" },
+        });
+        expect(createChatCompletion).not.toHaveBeenCalled();
+        expect(consumeQuota).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("reports no_usable_provider_account for an invalid NEXROUTER_ACCOUNTS list (no secret echoed)", async () => {
+      process.env.NEXROUTER_ACCOUNTS = "[{bad json secret-key-value";
+      resetServerEnvCache();
+      const { generateText } = await import("@/services/ai.service");
+      try {
+        await generateText(fakeSupabase(), {
+          task: "assistant",
+          system: "s",
+          user: "u",
+          actor: { userId: "user-1", projectId: "proj-1" },
+          promptId: "test.prompt",
+          promptVersion: "1.0.0",
+        });
+        expect.unreachable("expected preflight failure");
+      } catch (error) {
+        const e = error as { code: string; message: string; cause?: unknown };
+        expect(e.code).toBe("AI_UNAVAILABLE");
+        expect(JSON.stringify(e.cause)).toContain("no_usable_provider_account");
+        expect(JSON.stringify(e)).not.toContain("secret-key-value");
+      }
+      expect(createChatCompletion).not.toHaveBeenCalled();
+      expect(consumeQuota).not.toHaveBeenCalled();
+    });
+
+    it("reservation is numerically identical to the legacy formula (F = 0) with multiple accounts configured", async () => {
+      process.env.NEXROUTER_ACCOUNTS = ACCOUNTS_JSON;
+      resetServerEnvCache();
+      const { generateText } = await import("@/services/ai.service");
+      createChatCompletion.mockResolvedValue(completion("ok"));
+
+      await generateText(fakeSupabase(), {
+        task: "assistant",
+        system: "s",
+        user: "u",
+        actor: { userId: "user-1", projectId: "proj-1" },
+        promptId: "test.prompt",
+        promptVersion: "1.0.0",
+      });
+
+      const reservation = consumeQuota.mock.calls[0]![1] as { reservedCostUsd: number };
+      // Same expectation as the single-account test: (100*1 + 50*2)/1e6 = 0.0002
+      expect(completeQuota).toHaveBeenCalledWith(expect.anything(), "res-1", "completed", 0.0002);
+      expect(reservation.reservedCostUsd).toBeGreaterThan(0);
+    });
+
+    it("correction is pinned to the account from the successful first outcome with failoverMax = 0", async () => {
+      process.env.NEXROUTER_ACCOUNTS = ACCOUNTS_JSON;
+      resetServerEnvCache();
+      const { generateStructured } = await import("@/services/ai.service");
+      // Simulate a client that returned a different account for the first call.
+      createChatCompletion
+        .mockResolvedValueOnce({ ...completion("not json"), accountId: "primary" })
+        .mockResolvedValueOnce({ ...completion('{"answer":"fixed","count":1}'), accountId: "primary" });
+
+      const result = await generateStructured(fakeSupabase(), {
+        task: "idea_analysis",
+        prompt: testPrompt,
+        userContent: "idea",
+        actor: { userId: "user-1", projectId: null },
+      });
+      expect(result.corrected).toBe(true);
+      expect(createChatCompletion).toHaveBeenCalledTimes(2);
+
+      const firstRequest = createChatCompletion.mock.calls[0]![0] as {
+        accountPlan?: { pinnedAccountId: string; failoverMax: number };
+      };
+      const secondRequest = createChatCompletion.mock.calls[1]![0] as {
+        accountPlan?: { pinnedAccountId: string; candidates: string[]; failoverMax: number };
+      };
+      expect(firstRequest.accountPlan).toEqual({
+        pinnedAccountId: "primary",
+        candidates: ["primary"],
+        failoverMax: 0,
+      });
+      // No hidden rotation: correction reuses the first outcome's account and
+      // disables failover even if the first invocation had a larger budget.
+      expect(secondRequest.accountPlan).toEqual({
+        pinnedAccountId: "primary",
+        candidates: ["primary"],
+        failoverMax: 0,
+      });
+    });
+
+    it("idempotent replay does not resolve or record an account", async () => {
+      process.env.NEXROUTER_ACCOUNTS = ACCOUNTS_JSON;
+      resetServerEnvCache();
+      const { generateText } = await import("@/services/ai.service");
+      beginIdempotentRequest.mockResolvedValue({
+        state: "completed",
+        recordId: "idem-1",
+        response: { text: "cached", modelId: "vendor/model-a", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+      });
+      const result = await generateText(fakeSupabase(), {
+        task: "assistant",
+        system: "s",
+        user: "u",
+        actor: { userId: "user-1", projectId: "proj-1" },
+        promptId: "test.prompt",
+        promptVersion: "1.0.0",
+        idempotencyKey: "key-1",
+      });
+      expect(result.text).toBe("cached");
+      expect(createChatCompletion).not.toHaveBeenCalled();
+      expect(consumeQuota).not.toHaveBeenCalled();
+      expect(insertedRows).toHaveLength(0);
     });
   });
 });

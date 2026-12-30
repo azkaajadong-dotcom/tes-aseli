@@ -59,6 +59,12 @@ export interface ProviderAttemptRecord {
   fallbackFromModel: string | null;
   errorCode: string | null;
   finishReason: string | null;
+  /** Opaque id of the provider account that served this attempt. */
+  providerAccountId: string;
+  /** True when this attempt was made after an account failover (Phase B). */
+  accountFailoverUsed: boolean;
+  /** Account id this attempt failed over from, when accountFailoverUsed. */
+  accountFailoverFrom: string | null;
 }
 
 export interface UsageRecordInput {
@@ -84,4 +90,7 @@ export interface UsageRecordInput {
   /** Logical request group; one row per provider attempt shares this id. */
   requestGroupId: string | null;
   attemptIndex: number;
+  providerAccountId: string | null;
+  accountFailoverUsed: boolean;
+  accountFailoverFrom: string | null;
 }

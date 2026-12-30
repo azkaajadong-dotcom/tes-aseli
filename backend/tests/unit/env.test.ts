@@ -35,6 +35,7 @@ describe("environment validation", () => {
         VALID_ENV.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
       SUPABASE_SERVICE_ROLE_KEY: undefined,
       NEXROUTER_API_KEY: undefined,
+      NEXROUTER_ACCOUNTS: undefined,
       NEXROUTER_BASE_URL: undefined,
       NEXROUTER_MODEL: undefined,
       NEXROUTER_MODEL_ECONOMY: undefined,
@@ -120,6 +121,7 @@ describe("environment validation — blank env placeholders", () => {
     for (const key of [
       "SUPABASE_SERVICE_ROLE_KEY",
       "NEXROUTER_API_KEY",
+      "NEXROUTER_ACCOUNTS",
       "NEXROUTER_MODEL",
       "NEXROUTER_MODEL_FAST",
       "NEXROUTER_MODEL_BALANCED",
@@ -142,6 +144,7 @@ describe("environment validation — blank env placeholders", () => {
     const env = getServerEnv();
     expect(env.SUPABASE_SERVICE_ROLE_KEY).toBeUndefined();
     expect(env.NEXROUTER_API_KEY).toBeUndefined();
+    expect(env.NEXROUTER_ACCOUNTS).toBeUndefined();
     expect(env.NEXROUTER_MODEL).toBeUndefined();
     expect(env.NEXROUTER_BASE_URL).toBe("https://api.nexrouter.ai/v1");
     expect(env.NEXROUTER_TIMEOUT_MS).toBe(60000);

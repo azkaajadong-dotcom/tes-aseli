@@ -145,13 +145,15 @@ describeApi("Phase P — HTTP rate limiting", () => {
       }),
     );
     try {
-      // Random documentation-range IPs per run so persisted rate-limit events
-      // from an earlier run never affect this test.
-      const octetA = 1 + Math.floor(Math.random() * 254);
-      let octetB = 1 + Math.floor(Math.random() * 254);
-      if (octetB === octetA) octetB = (octetB % 254) + 1;
-      const ip = `198.51.100.${octetA}`;
-      const otherIpAddress = `198.51.100.${octetB}`;
+      const randomTestIp = () => {
+        const hex = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+        const groups = hex.match(/.{4}/g);
+        if (!groups) throw new Error("Failed to generate test IP");
+        return `2001:db8:${groups.join(":")}`;
+      };
+
+      const ip = randomTestIp();
+      const otherIpAddress = randomTestIp();
       const emails: string[] = [];
       for (let i = 0; i < 2; i += 1) {
         const email = `rl-ip-${i}-${crypto.randomUUID()}@example.test`;

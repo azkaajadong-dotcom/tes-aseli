@@ -11,11 +11,14 @@ import { createChatCompletion, ProviderCallError } from "@/lib/nexrouter/client"
  */
 
 const createMock = vi.fn();
+const clientConstructorCalls: Array<Record<string, unknown>> = [];
 
 vi.mock("openai", () => {
   class MockOpenAI {
     chat = { completions: { create: createMock } };
-    constructor(public options: unknown) {}
+    constructor(public options: unknown) {
+      clientConstructorCalls.push(options as Record<string, unknown>);
+    }
   }
   class APIConnectionError extends Error {}
   class APIConnectionTimeoutError extends APIConnectionError {}
@@ -84,6 +87,8 @@ describe("NexRouter client (mocked provider)", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clientConstructorCalls.length = 0;
+    delete process.env.NEXROUTER_ACCOUNTS;
     resetServerEnvCache();
     Object.assign(process.env, BASE_ENV);
   });
@@ -359,5 +364,183 @@ describe("NexRouter client (mocked provider)", () => {
       }),
     ).rejects.toMatchObject({ info: { category: "timeout" } });
     expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  // -------------------------------------------------------------------------
+  // Phase A multi-account: account identity plumbing, legacy compatibility.
+  // Failover is OFF: every attempt stays on the pinned account.
+  // -------------------------------------------------------------------------
+  describe("account identity (Phase A)", () => {
+    const KEY_A = "test-account-a-key-not-real";
+    const KEY_B = "test-account-b-key-not-real";
+
+    it("legacy mode (no accountPlan, NEXROUTER_API_KEY) uses account 'default' and the legacy key", async () => {
+      createMock.mockResolvedValue(completion());
+      const result = await createChatCompletion({
+        model: "vendor/model-a",
+        messages: [{ role: "user", content: "u" }],
+        maxOutputTokens: 10,
+      });
+      expect(result.accountId).toBe("default");
+      expect(result.attempts[0]).toMatchObject({
+        providerAccountId: "default",
+        accountFailoverUsed: false,
+        accountFailoverFrom: null,
+      });
+      expect(clientConstructorCalls).toHaveLength(1);
+      expect(clientConstructorCalls[0]!.apiKey).toBe("test-key-not-real");
+    });
+
+    it("passes providerAccountId and failover metadata to the observer BEFORE the provider call", async () => {
+      createMock.mockResolvedValue(completion());
+      const events: string[] = [];
+      const starts: Array<Record<string, unknown>> = [];
+      const finishes: Array<Record<string, unknown>> = [];
+      await createChatCompletion({
+        model: "vendor/model-a",
+        messages: [{ role: "user", content: "u" }],
+        maxOutputTokens: 10,
+        observer: {
+          async onAttemptStart(info) {
+            events.push("start");
+            starts.push(info as unknown as Record<string, unknown>);
+            return "attempt-1";
+          },
+          async onAttemptFinish(info) {
+            events.push("finish");
+            finishes.push(info as unknown as Record<string, unknown>);
+          },
+        },
+      });
+      expect(events).toEqual(["start", "finish"]);
+      expect(starts[0]).toMatchObject({
+        attemptIndex: 0,
+        model: "vendor/model-a",
+        providerAccountId: "default",
+        accountFailoverUsed: false,
+        accountFailoverFrom: null,
+      });
+      const record = finishes[0]!.record as Record<string, unknown>;
+      expect(record.providerAccountId).toBe("default");
+      expect(record.accountFailoverUsed).toBe(false);
+      expect(record.accountFailoverFrom).toBeNull();
+    });
+
+    it("uses the pinned account's key and never another configured account's key", async () => {
+      process.env.NEXROUTER_ACCOUNTS = JSON.stringify([
+        { id: "primary", apiKey: KEY_A },
+        { id: "backup", apiKey: KEY_B },
+      ]);
+      resetServerEnvCache();
+      createMock.mockResolvedValue(completion());
+      const result = await createChatCompletion({
+        model: "vendor/model-a",
+        messages: [{ role: "user", content: "u" }],
+        maxOutputTokens: 10,
+        accountPlan: { pinnedAccountId: "primary", candidates: ["primary"], failoverMax: 0 },
+      });
+      expect(result.accountId).toBe("primary");
+      expect(result.attempts.every((a) => a.providerAccountId === "primary")).toBe(true);
+      expect(clientConstructorCalls).toHaveLength(1);
+      expect(clientConstructorCalls[0]!.apiKey).toBe(KEY_A);
+      expect(clientConstructorCalls[0]!.apiKey).not.toBe(KEY_B);
+    });
+
+    it("rejects a pinned account id that is not configured (no provider call)", async () => {
+      process.env.NEXROUTER_ACCOUNTS = JSON.stringify([{ id: "primary", apiKey: KEY_A }]);
+      resetServerEnvCache();
+      await expect(
+        createChatCompletion({
+          model: "vendor/model-a",
+          messages: [{ role: "user", content: "u" }],
+          maxOutputTokens: 10,
+          accountPlan: { pinnedAccountId: "ghost", candidates: ["ghost"], failoverMax: 0 },
+        }),
+      ).rejects.toMatchObject({
+        info: { category: "auth", code: "missing_api_key", retryable: false },
+        accountId: "ghost",
+      });
+      expect(createMock).not.toHaveBeenCalled();
+    });
+
+    it("retry and model fallback stay on the pinned account (failoverMax = 0)", async () => {
+      const { InternalServerError } = await import("openai");
+      const make = () =>
+        new (InternalServerError as unknown as new (s: number, e: unknown, m: string) => Error)(500, {}, "boom");
+      process.env.NEXROUTER_ACCOUNTS = JSON.stringify([
+        { id: "primary", apiKey: KEY_A },
+        { id: "backup", apiKey: KEY_B },
+      ]);
+      resetServerEnvCache();
+      createMock
+        .mockRejectedValueOnce(make())
+        .mockRejectedValueOnce(make())
+        .mockRejectedValueOnce(make())
+        .mockResolvedValueOnce(completion({ model: "vendor/model-fallback" }));
+
+      const result = await createChatCompletion({
+        model: "vendor/model-a",
+        fallbackModel: "vendor/model-fallback",
+        messages: [{ role: "user", content: "u" }],
+        maxOutputTokens: 10,
+        accountPlan: { pinnedAccountId: "primary", candidates: ["primary", "backup"], failoverMax: 0 },
+      });
+      expect(createMock).toHaveBeenCalledTimes(4);
+      expect(result.accountId).toBe("primary");
+      expect(result.attempts).toHaveLength(4);
+      expect(result.attempts.every((a) => a.providerAccountId === "primary")).toBe(true);
+      expect(result.attempts.every((a) => a.accountFailoverUsed === false)).toBe(true);
+      // Only the pinned account's client was ever constructed.
+      expect(clientConstructorCalls).toHaveLength(1);
+      expect(clientConstructorCalls[0]!.apiKey).toBe(KEY_A);
+    });
+
+    it("401 does not fail over to another account (failover stays OFF in Phase A)", async () => {
+      const { AuthenticationError } = await import("openai");
+      process.env.NEXROUTER_ACCOUNTS = JSON.stringify([
+        { id: "primary", apiKey: KEY_A },
+        { id: "backup", apiKey: KEY_B },
+      ]);
+      resetServerEnvCache();
+      createMock.mockRejectedValue(
+        new (AuthenticationError as unknown as new (s: number, e: unknown, m: string) => Error)(401, {}, "bad key"),
+      );
+      await expect(
+        createChatCompletion({
+          model: "vendor/model-a",
+          messages: [{ role: "user", content: "u" }],
+          maxOutputTokens: 10,
+          accountPlan: { pinnedAccountId: "primary", candidates: ["primary", "backup"], failoverMax: 1 },
+        }),
+      ).rejects.toMatchObject({
+        info: { category: "auth" },
+        accountId: "primary",
+        retryCount: 0,
+      });
+      // One attempt only: no retry, no failover, no fallback model.
+      expect(createMock).toHaveBeenCalledTimes(1);
+      expect(clientConstructorCalls).toHaveLength(1);
+      expect(clientConstructorCalls[0]!.apiKey).toBe(KEY_A);
+    });
+
+    it("timeout never fails over to another account", async () => {
+      const { APIConnectionTimeoutError } = await import("openai");
+      process.env.NEXROUTER_ACCOUNTS = JSON.stringify([
+        { id: "primary", apiKey: KEY_A },
+        { id: "backup", apiKey: KEY_B },
+      ]);
+      resetServerEnvCache();
+      createMock.mockRejectedValue(new APIConnectionTimeoutError());
+      await expect(
+        createChatCompletion({
+          model: "vendor/model-a",
+          messages: [{ role: "user", content: "u" }],
+          maxOutputTokens: 10,
+          accountPlan: { pinnedAccountId: "primary", candidates: ["primary", "backup"], failoverMax: 1 },
+        }),
+      ).rejects.toMatchObject({ info: { category: "timeout" }, accountId: "primary" });
+      expect(createMock).toHaveBeenCalledTimes(3); // 1 + 2 same-account retries
+      expect(clientConstructorCalls).toHaveLength(1);
+    });
   });
 });

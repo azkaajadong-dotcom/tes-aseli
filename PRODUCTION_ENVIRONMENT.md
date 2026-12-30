@@ -30,7 +30,8 @@ the backend's Supabase directly).
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | `src/lib/env/public.ts`, `src/proxy.ts` | All | No | Supabase publishable/anon key (RLS-protected). **Required.** |
 | `SUPABASE_SERVICE_ROLE_KEY` | `src/lib/env/server.ts`, `src/lib/supabase/admin.ts`, rate-limit HMAC fallback | Production, Preview (never `NEXT_PUBLIC_`) | **Yes** | Bypasses RLS. Required for AI usage logging, idempotency ledger and quota RPCs. **Never** expose to the browser. |
 | `HTTP_RATE_LIMIT_PEPPER` | `src/lib/security/rate-limit.ts` | Production, Preview | **Yes** | HMAC key for rate-limit subject digests. Falls back to `SUPABASE_SERVICE_ROLE_KEY` when unset. Generate a long random value. |
-| `NEXROUTER_API_KEY` | `src/lib/nexrouter/config.ts` | Production (Preview optional) | **Yes** | Provider key. Without it AI routes answer `502 AI_UNAVAILABLE` (handled by the UI). |
+| `NEXROUTER_API_KEY` | `src/lib/nexrouter/config.ts` | Production (Preview optional) | **Yes** | Provider key. Without it AI routes answer `502 AI_UNAVAILABLE` (handled by the UI). Used as account `"default"` when `NEXROUTER_ACCOUNTS` is unset. |
+| `NEXROUTER_ACCOUNTS` | `src/lib/nexrouter/config.ts` | Optional | **Yes** | JSON array `[{"id":"primary","apiKey":"…","enabled":true}]`. Phase A records account identity only; failover is OFF. Authoritative when set (legacy key ignored for routing). IDs are opaque labels (never PII/secrets). Add third-party accounts only with explicit operator approval. |
 | `NEXROUTER_BASE_URL` | `src/lib/env/server.ts` | All | No | Defaults to `https://api.nexrouter.ai/v1`. |
 | `NEXROUTER_MODEL` | `src/lib/env/server.ts` | Optional | No | Single-model fallback when tiers are unset. |
 | `NEXROUTER_MODEL_FAST` / `_BALANCED` / `_REASONING` | `src/lib/nexrouter/models.ts` | Production (needed for AI) | No | Tier model IDs chosen by the owner from the NexRouter dashboard. `_BALANCED` is used by every task by default. |

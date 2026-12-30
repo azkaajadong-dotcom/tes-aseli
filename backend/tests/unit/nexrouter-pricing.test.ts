@@ -190,4 +190,114 @@ describe("cost estimation", () => {
       }),
     ).toBeNull();
   });
+
+  // -------------------------------------------------------------------------
+  // Phase A multi-account: per-logical-request failover budget F
+  //   reserved = ceil_micro_usd( I * ((1 + R) * P + Q) + F * max(P, Q) )
+  // -------------------------------------------------------------------------
+  describe("account failover budget (F)", () => {
+    // 4000 ASCII chars -> 1016 input tokens; maxOutputTokens 100.
+    // vendor/cached per attempt: (1016*10 + 100*30)/1e6 = 0.01316
+    // vendor/cheap  per attempt: (1016*1  + 100*2 )/1e6 = 0.001216
+    const P_CACHED = 0.01316;
+    const P_CHEAP = 0.001216;
+
+    it("F = 0 is numerically identical to omitting accountFailoverMax", () => {
+      for (const invocations of [1, 2]) {
+        for (const fallbackModel of [null, "vendor/cheap"]) {
+          const base = {
+            primaryModel: "vendor/cached",
+            fallbackModel,
+            maxRetries: 2,
+            inputText: "a".repeat(4000),
+            maxOutputTokens: 100,
+            invocations,
+          };
+          const omitted = estimateBudgetReservation(base);
+          const zero = estimateBudgetReservation({ ...base, accountFailoverMax: 0 });
+          expect(zero?.reservedCostUsd).toBe(omitted?.reservedCostUsd);
+        }
+      }
+    });
+
+    it("adds F * max(P, Q) OUTSIDE the invocations multiplier (I=1 and I=2)", () => {
+      const perInvocationWithFallback = P_CACHED * 2 + P_CHEAP;
+      for (const invocations of [1, 2]) {
+        const result = estimateBudgetReservation({
+          primaryModel: "vendor/cached",
+          fallbackModel: "vendor/cheap",
+          maxRetries: 1,
+          inputText: "a".repeat(4000),
+          maxOutputTokens: 100,
+          invocations,
+          accountFailoverMax: 1,
+        });
+        const expected = Math.ceil(
+          (perInvocationWithFallback * invocations + 1 * Math.max(P_CACHED, P_CHEAP)) * 1_000_000,
+        ) / 1_000_000;
+        expect(result?.reservedCostUsd).toBe(expected);
+      }
+      // F is NOT multiplied by invocations: I=2 with F=1 must be strictly
+      // less than putting F inside perInvocation (2 * (perInvocation + max)).
+      const i2 = estimateBudgetReservation({
+        primaryModel: "vendor/cached",
+        fallbackModel: "vendor/cheap",
+        maxRetries: 1,
+        inputText: "a".repeat(4000),
+        maxOutputTokens: 100,
+        invocations: 2,
+        accountFailoverMax: 1,
+      })!.reservedCostUsd;
+      const overReserved = Math.ceil(
+        (perInvocationWithFallback + Math.max(P_CACHED, P_CHEAP)) * 2 * 1_000_000,
+      ) / 1_000_000;
+      expect(i2).toBeLessThan(overReserved);
+    });
+
+    it("uses P when there is no fallback model (Q = 0)", () => {
+      const result = estimateBudgetReservation({
+        primaryModel: "vendor/cached",
+        fallbackModel: null,
+        maxRetries: 1,
+        inputText: "a".repeat(4000),
+        maxOutputTokens: 100,
+        invocations: 1,
+        accountFailoverMax: 2,
+      });
+      const expected = Math.ceil((P_CACHED * 2 + 2 * P_CACHED) * 1_000_000) / 1_000_000;
+      expect(result?.reservedCostUsd).toBe(expected);
+    });
+
+    it("uses max(P, Q) when the fallback is more expensive than the primary", () => {
+      const result = estimateBudgetReservation({
+        primaryModel: "vendor/cheap",
+        fallbackModel: "vendor/cached",
+        maxRetries: 0,
+        inputText: "a".repeat(4000),
+        maxOutputTokens: 100,
+        invocations: 1,
+        accountFailoverMax: 1,
+      });
+      const expected = Math.ceil(
+        (P_CHEAP + P_CACHED + Math.max(P_CHEAP, P_CACHED)) * 1_000_000,
+      ) / 1_000_000;
+      expect(result?.reservedCostUsd).toBe(expected);
+    });
+
+    it("ignores negative/NaN failover budgets (treated as 0)", () => {
+      const base = {
+        primaryModel: "vendor/cached",
+        fallbackModel: null,
+        maxRetries: 1,
+        inputText: "a".repeat(4000),
+        maxOutputTokens: 100,
+        invocations: 1,
+      };
+      const omitted = estimateBudgetReservation(base)!.reservedCostUsd;
+      expect(estimateBudgetReservation({ ...base, accountFailoverMax: -3 })!.reservedCostUsd).toBe(omitted);
+      expect(estimateBudgetReservation({ ...base, accountFailoverMax: Number.NaN })!.reservedCostUsd).toBe(
+        omitted,
+      );
+    });
+  });
 });

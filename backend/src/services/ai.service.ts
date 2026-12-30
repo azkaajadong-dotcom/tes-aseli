@@ -13,7 +13,7 @@ import { toAppError } from "@/lib/nexrouter/errors";
 import { resolveModelForTask, type ResolvedModel } from "@/lib/nexrouter/models";
 import { estimateCost } from "@/lib/nexrouter/pricing";
 import { runProviderPreflight } from "@/lib/nexrouter/preflight";
-import { getAiLimits, type AiTask } from "@/lib/nexrouter/config";
+import { getAiLimits, getNexRouterConfig, type AccountPlan, type AiTask } from "@/lib/nexrouter/config";
 import type { ProviderAttemptRecord, RequestStatus, TokenUsage } from "@/lib/nexrouter/types";
 import { startAttempt, finalizeAttempt } from "@/services/ai-usage.service";
 import { consumeQuota, completeQuota } from "@/services/ai-quota.service";
@@ -130,6 +130,26 @@ interface ObserverContext {
 }
 
 /**
+ * Resolve the account pinning plan for ONE logical request. Called once per
+ * logical request, after preflight and before the quota reservation, inside
+ * the idempotency-guarded run() so a replayed idempotent request never calls
+ * this. Phase A: account failover is OFF — the first enabled account is pinned
+ * and the failover budget is 0. No account state table is read.
+ */
+function resolveAccountPlan(): AccountPlan {
+  const config = getNexRouterConfig();
+  const pinned = config.accounts[0];
+  if (!pinned) {
+    throw new AppError("AI_UNAVAILABLE", "AI provider is not configured");
+  }
+  return {
+    pinnedAccountId: pinned.id,
+    candidates: [pinned.id],
+    failoverMax: 0,
+  };
+}
+
+/**
  * Create a client observer that persists the attempt-start row before the
  * provider call and buffers the finished record for finalization by the
  * service (so schema-validation status overrides can be applied).
@@ -154,6 +174,11 @@ function makeObserver(ctx: ObserverContext): {
         retryCount: info.retryCount,
         fallbackUsed: info.fallbackUsed,
         fallbackFromModel: info.fallbackFromModel,
+        // Defensive defaults keep mocked observers (which may omit account
+        // fields) writing a valid opaque label.
+        providerAccountId: info.providerAccountId ?? "default",
+        accountFailoverUsed: info.accountFailoverUsed ?? false,
+        accountFailoverFrom: info.accountFailoverFrom ?? null,
       });
     },
     async onAttemptFinish(info) {
@@ -220,6 +245,8 @@ interface ProviderOutcome {
   error: ProviderCallError | null;
   attempts: ProviderAttemptRecord[];
   resolved: ResolvedModel;
+  /** Account id that produced the outcome (or served the last attempt). */
+  accountId: string;
 }
 
 async function invokeProvider(input: {
@@ -231,6 +258,7 @@ async function invokeProvider(input: {
     | { type: "json_schema"; name: string; schema: Record<string, unknown>; strict?: boolean }
     | { type: "json_object" };
   observer: AttemptObserver;
+  accountPlan: AccountPlan;
 }): Promise<ProviderOutcome> {
   const resolved = resolveModelForTask(input.task);
   try {
@@ -242,11 +270,24 @@ async function invokeProvider(input: {
       responseFormat: input.responseFormat,
       fallbackModel: resolved.fallbackModel,
       observer: input.observer,
+      accountPlan: input.accountPlan,
     });
-    return { completion, error: null, attempts: completion.attempts, resolved };
+    return {
+      completion,
+      error: null,
+      attempts: completion.attempts,
+      resolved,
+      accountId: completion.accountId ?? input.accountPlan.pinnedAccountId,
+    };
   } catch (error) {
     if (error instanceof ProviderCallError) {
-      return { completion: null, error, attempts: error.attempts, resolved };
+      return {
+        completion: null,
+        error,
+        attempts: error.attempts,
+        resolved,
+        accountId: error.accountId ?? input.accountPlan.pinnedAccountId,
+      };
     }
     throw error;
   }
@@ -404,6 +445,9 @@ export async function generateText(
       });
 
       const cost: CostAccumulator = { sum: 0, complete: true };
+      // Resolve the account pin ONCE per logical request (after preflight,
+      // before the quota reservation). Phase A: failoverMax = 0.
+      const accountPlan = resolveAccountPlan();
 
       return withQuota(
         supabase,
@@ -433,6 +477,7 @@ export async function generateText(
               maxOutputTokens,
               temperature: input.promptTemperature ?? input.temperature ?? 0.2,
               observer,
+              accountPlan,
             });
           } catch (invokeError) {
             // Unexpected failure (e.g. attempt-start persistence failed after an
@@ -512,6 +557,9 @@ export async function generateStructured<TSchema extends z.ZodType>(
       });
 
       const cost: CostAccumulator = { sum: 0, complete: true };
+      // Resolve the account pin ONCE per logical request (after preflight,
+      // before the quota reservation). Phase A: failoverMax = 0.
+      const accountPlan = resolveAccountPlan();
 
       return withQuota(
         supabase,
@@ -549,6 +597,7 @@ export async function generateStructured<TSchema extends z.ZodType>(
               temperature: prompt.temperature,
               responseFormat,
               observer: first.observer,
+              accountPlan,
             });
           } catch (invokeError) {
             await finalizeBufferedAttempts(first.buffered, cost, {
@@ -609,6 +658,15 @@ export async function generateStructured<TSchema extends z.ZodType>(
             startIndex: firstOutcome.attempts.length,
           });
 
+          // Correction is pinned to the account that served the first
+          // invocation's successful response and MUST NOT fail over (no hidden
+          // account rotation during correction).
+          const correctionPlan: AccountPlan = {
+            pinnedAccountId: firstOutcome.accountId,
+            candidates: [firstOutcome.accountId],
+            failoverMax: 0,
+          };
+
           let secondOutcome: ProviderOutcome;
           try {
             secondOutcome = await invokeProvider({
@@ -623,6 +681,7 @@ export async function generateStructured<TSchema extends z.ZodType>(
               temperature: 0,
               responseFormat,
               observer: second.observer,
+              accountPlan: correctionPlan,
             });
           } catch (invokeError) {
             await finalizeBufferedAttempts(second.buffered, cost, {

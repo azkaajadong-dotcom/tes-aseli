@@ -92,6 +92,7 @@ Environment Variables (Production):
 | `SUPABASE_SERVICE_ROLE_KEY` | Production, Preview (secret) |
 | `HTTP_RATE_LIMIT_PEPPER` | Production, Preview (secret) |
 | `NEXROUTER_API_KEY` | Production (secret, optional until AI enabled) |
+| `NEXROUTER_ACCOUNTS` | Optional (secret; Phase A identity only, failover OFF) |
 | `NEXROUTER_PRICING` | Production |
 | `NEXROUTER_MODEL_BALANCED` (or `NEXROUTER_MODEL`) | Production |
 | `NEXROUTER_MODEL_CAPABILITIES` | Production (optional) |

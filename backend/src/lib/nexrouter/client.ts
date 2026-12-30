@@ -1,6 +1,6 @@
 import "server-only";
 import OpenAI from "openai";
-import { getNexRouterConfig, getAiLimits } from "@/lib/nexrouter/config";
+import { getNexRouterConfig, getAiLimits, type AccountPlan } from "@/lib/nexrouter/config";
 import { classifyProviderError, toAppError } from "@/lib/nexrouter/errors";
 import { getModelCapabilities } from "@/lib/nexrouter/models";
 import { normalizeTokenUsage, emptyUsage } from "@/lib/nexrouter/usage";
@@ -40,6 +40,9 @@ export interface AttemptObserver {
     retryCount: number;
     fallbackUsed: boolean;
     fallbackFromModel: string | null;
+    providerAccountId: string;
+    accountFailoverUsed: boolean;
+    accountFailoverFrom: string | null;
   }): Promise<string | void>;
   /** Called AFTER each attempt finishes, with its final record. */
   onAttemptFinish(info: {
@@ -65,6 +68,13 @@ export interface ChatCompletionRequest {
   timeoutMs?: number;
   /** Override overall deadline for tests. */
   deadlineMs?: number;
+  /**
+   * Account pinning plan for ONE logical request. When omitted, the client
+   * falls back to the legacy "default" account (NEXROUTER_API_KEY). Phase A
+   * always uses failoverMax = 0: every attempt (retry, model fallback) stays on
+   * the pinned account.
+   */
+  accountPlan?: AccountPlan;
   /** Optional durable attempt-lifecycle observer. */
   observer?: AttemptObserver;
 }
@@ -78,6 +88,8 @@ export interface ChatCompletionResult {
   retryCount: number;
   fallbackUsed: boolean;
   fallbackFromModel: string | null;
+  /** Opaque id of the provider account that served the successful attempt. */
+  accountId: string;
   /** Every provider attempt made, in order (including this successful one). */
   attempts: ProviderAttemptRecord[];
 }
@@ -92,6 +104,8 @@ export class ProviderCallError extends Error {
     public readonly durationMs: number,
     public readonly usage: TokenUsage = emptyUsage(),
     public readonly attempts: ProviderAttemptRecord[] = [],
+    /** Opaque id of the provider account that served the last attempt. */
+    public readonly accountId: string = "default",
   ) {
     super(`NexRouter request failed: ${info.category}`);
     this.name = "ProviderCallError";
@@ -216,7 +230,13 @@ export async function createChatCompletion(
   const limits = getAiLimits();
   const attempts: ProviderAttemptRecord[] = [];
 
-  if (!config.apiKey) {
+  // Resolve the pinned account for this logical request. When no plan is
+  // supplied (direct callers, live tests), fall back to the legacy single
+  // account ("default" from NEXROUTER_API_KEY, or the first enabled account).
+  // Phase A: account failover is OFF — every attempt stays on this account.
+  const pinnedAccountId = request.accountPlan?.pinnedAccountId ?? config.accounts[0]?.id ?? "default";
+  const account = config.accounts.find((a) => a.id === pinnedAccountId);
+  if (!account) {
     throw new ProviderCallError(
       {
         category: "auth",
@@ -233,14 +253,16 @@ export async function createChatCompletion(
       0,
       emptyUsage(),
       attempts,
+      pinnedAccountId,
     );
   }
 
   const timeoutMs = request.timeoutMs ?? config.timeoutMs;
   const deadlineMs = request.deadlineMs ?? limits.requestDeadlineMs;
-  const client = getClient(config.apiKey, config.baseUrl, timeoutMs);
+  const client = getClient(account.apiKey, config.baseUrl, timeoutMs);
   const startedAt = Date.now();
   const deadlineAt = startedAt + deadlineMs;
+  const providerAccountId = account.id;
 
   let currentModel = request.model;
   let retryCount = 0;
@@ -278,6 +300,9 @@ export async function createChatCompletion(
         retryCount,
         fallbackUsed,
         fallbackFromModel,
+        providerAccountId,
+        accountFailoverUsed: false,
+        accountFailoverFrom: null,
       });
     }
 
@@ -300,6 +325,9 @@ export async function createChatCompletion(
         fallbackFromModel,
         errorCode: partial.errorCode,
         finishReason: partial.finishReason,
+        providerAccountId,
+        accountFailoverUsed: false,
+        accountFailoverFrom: null,
       };
       attempts.push(record);
       if (request.observer) {
@@ -359,6 +387,7 @@ export async function createChatCompletion(
           Date.now() - startedAt,
           usage,
           attempts,
+          providerAccountId,
         );
       }
 
@@ -379,6 +408,7 @@ export async function createChatCompletion(
         retryCount,
         fallbackUsed,
         fallbackFromModel,
+        accountId: providerAccountId,
         attempts,
       };
     } catch (error) {
@@ -400,6 +430,7 @@ export async function createChatCompletion(
         Date.now() - startedAt,
         emptyUsage(),
         attempts,
+        providerAccountId,
       );
     }
   };
@@ -417,6 +448,7 @@ export async function createChatCompletion(
         Date.now() - startedAt,
         emptyUsage(),
         attempts,
+        providerAccountId,
       );
     }
 
@@ -442,6 +474,7 @@ export async function createChatCompletion(
           Date.now() - startedAt,
           emptyUsage(),
           attempts,
+          providerAccountId,
         );
       }
       retryCount += 1;
@@ -465,6 +498,7 @@ export async function createChatCompletion(
           Date.now() - startedAt,
           emptyUsage(),
           attempts,
+          providerAccountId,
         );
       }
       fallbackFromModel = currentModel;
@@ -482,6 +516,7 @@ export async function createChatCompletion(
       Date.now() - startedAt,
       emptyUsage(),
       attempts,
+      providerAccountId,
     );
   }
 }

@@ -40,6 +40,10 @@ export interface StartAttemptInput {
   retryCount: number;
   fallbackUsed: boolean;
   fallbackFromModel: string | null;
+  /** Opaque provider account label (never a key). */
+  providerAccountId: string;
+  accountFailoverUsed: boolean;
+  accountFailoverFrom: string | null;
 }
 
 /** Insert the 'started' row BEFORE the provider call. Returns the row id. */
@@ -65,6 +69,9 @@ export async function startAttempt(input: StartAttemptInput): Promise<string> {
       retry_count: input.retryCount,
       fallback_used: input.fallbackUsed,
       fallback_from_model: input.fallbackFromModel,
+      provider_account_id: input.providerAccountId,
+      account_failover_used: input.accountFailoverUsed,
+      account_failover_from: input.accountFailoverFrom,
     })
     .select("id")
     .single();

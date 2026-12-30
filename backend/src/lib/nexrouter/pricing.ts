@@ -149,10 +149,26 @@ export function estimateInputTokens(
 /**
  * Estimate a conservative (worst-case) cost reservation for one logical AI
  * request before it is sent. Covers:
- * - all retry attempts (1 + maxRetries) on the primary model,
+ * - all retry attempts (1 + maxRetries) on the primary model per invocation,
  * - the explicit fallback model attempt when configured,
  * - the correction invocation for structured outputs when allowed,
+ * - account failover attempts, bounded PER LOGICAL REQUEST by
+ *   `accountFailoverMax` (F): each failover attempt costs at most
+ *   max(P, Q), and F is NOT multiplied by invocations (correction cannot
+ *   spend extra failover budget),
  * - a conservative Unicode-aware input-token estimate (see estimateInputTokens).
+ *
+ * Formula:
+ *   ceil_micro_usd( I * ((1 + R) * P + Q) + F * max(P, Q) )
+ * where I = invocations, R = maxRetries, P = per-attempt primary cost,
+ * Q = per-attempt fallback cost (0 when no fallback), F = accountFailoverMax.
+ * With F = 0 this is numerically identical to the previous formula
+ * I * ((1 + R) * P + Q).
+ *
+ * IMPORTANT: this bounds the NUMBER OF ATTEMPTS based on an estimate; it is
+ * NOT a guarantee of the maximum actual provider cost (tokenizer differences,
+ * cached/reasoning tokens, JSON framing and correction overhead can exceed
+ * the heuristic input estimate).
  *
  * Returns null when pricing for the primary or fallback model is unknown —
  * callers must treat that as a hard preflight failure so an unpriced model
@@ -169,6 +185,8 @@ export function estimateBudgetReservation(input: {
   maxOutputTokens: number;
   invocations?: number;
   structuredOutput?: boolean;
+  /** Account failover budget PER LOGICAL REQUEST (default 0 = disabled). */
+  accountFailoverMax?: number;
 }): BudgetReservationEstimate | null {
   const table = parsePricing();
   if (!table) return null;
@@ -191,11 +209,20 @@ export function estimateBudgetReservation(input: {
 
   const invocations = Math.max(1, input.invocations ?? 1);
   const primaryAttempts = 1 + Math.max(0, input.maxRetries);
-  const perInvocation =
-    perAttempt(primary) * primaryAttempts + (fallback ? perAttempt(fallback) : 0);
+  const primaryPerAttempt = perAttempt(primary);
+  const fallbackPerAttempt = fallback ? perAttempt(fallback) : 0;
+  const perInvocation = primaryPerAttempt * primaryAttempts + fallbackPerAttempt;
 
-  // Round UP to 6 decimals (micro-USD) so the reservation is never below the estimate.
-  const raw = perInvocation * invocations;
+  // F is a per-logical-request budget shared by all invocations: it is added
+  // OUTSIDE the invocations multiplier.
+  const rawFailover = input.accountFailoverMax ?? 0;
+  const failoverMax = Number.isFinite(rawFailover) ? Math.max(0, Math.floor(rawFailover)) : 0;
+  const failoverTerm = failoverMax * Math.max(primaryPerAttempt, fallbackPerAttempt);
+
+  // Round UP to 6 decimals (micro-USD) once, on the final total, so the
+  // reservation is never below the estimate. F = 0 keeps the legacy result
+  // bit-for-bit (perInvocation * invocations + 0).
+  const raw = perInvocation * invocations + failoverTerm;
   const reservedCostUsd = Math.ceil(raw * 1_000_000) / 1_000_000;
 
   return { reservedCostUsd, pricingVersion: table.version };

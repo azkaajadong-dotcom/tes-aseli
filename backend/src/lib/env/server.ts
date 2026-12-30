@@ -19,6 +19,10 @@ const serverEnvSchema = z.object({
 
   // --- NexRouter (Phase 4A) -----------------------------------------------
   NEXROUTER_API_KEY: z.string().min(1).optional(),
+  // Optional JSON array of operator-configured provider accounts:
+  // [{"id":"primary","apiKey":"...","enabled":true}]. Phase A records account
+  // identity only; account failover stays disabled.
+  NEXROUTER_ACCOUNTS: z.string().min(1).optional(),
   NEXROUTER_BASE_URL: z.url().default("https://api.nexrouter.ai/v1"),
   // Legacy single-model fallback (kept for backward compatibility).
   NEXROUTER_MODEL: z.string().min(1).optional(),
@@ -104,6 +108,7 @@ let cachedEnv: ServerEnv | null = null;
 const SERVER_ENV_KEYS = [
   "SUPABASE_SERVICE_ROLE_KEY",
   "NEXROUTER_API_KEY",
+  "NEXROUTER_ACCOUNTS",
   "NEXROUTER_BASE_URL",
   "NEXROUTER_MODEL",
   "NEXROUTER_MODEL_ECONOMY",
