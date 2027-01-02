@@ -4,9 +4,11 @@
 **Audit source:** `AUDIT-KARSAVENA-V5-FINAL.txt` (4,326 lines — read in full)
 **Base commit:** `439988f4db76af0ce46699e14a386f32befe93b6` ("chore: finalize backend deployment preparation") — the commit deployed to both Vercel projects before this remediation
 **Remediation commit:** `6edbd856db6391b362b67489e1691382dca8cc40` — "fix: security hardening, auth recovery, reference-discovery scoping and SEO" (120 files, +5704 / −772), pushed to `origin/main`
+**Report/docs commit:** `24c4a1156c02e4ecbe7794726e68bcf54300dbe6` — "docs: record deploy, production verification and remaining manual actions in remediation report", pushed to `origin/main`
 **Deployment (2027-01-02):**
-- Backend `dpl_9DdNW4CEarDLW6Se9e3DgNqJBvVM` → `https://karsavena-api.vercel.app` — **READY**, commit `6edbd85`
-- Frontend `dpl_CeMsH1KGyc1g9LoqPHfsTiDEMUhQ` → `https://karsavena.my.id` — **READY**, commit `6edbd85`
+- Backend `dpl_HZwPYavac4dH1nuBzmhjWvsB21Dh` → `https://karsavena-api.vercel.app` — **READY**, commit `24c4a11` (remediation code `6edbd85` + docs commit)
+- Frontend `dpl_5hct4og21t3etjMKBZD2PADT6Hfb` → `https://karsavena.my.id` — **READY**, commit `24c4a11` (remediation code `6edbd85` + docs commit)
+- First remediation deploy: backend `dpl_9DdNW4CEarDLW6Se9e3DgNqJBvVM`, frontend `dpl_CeMsH1KGyc1g9LoqPHfsTiDEMUhQ` (commit `6edbd85`) — also READY
 - Production Supabase is still at migration `20261227000041` — migration `0042` is **pending** (needs owner approval); the deployed backend tolerates the pre-0042 schema (see §2a).
 
 > **Status vocabulary used below:** `FIXED AND TESTED`, `FIXED, NOT YET DEPLOYED`, `VERIFIED ALREADY FIXED`, `NEEDS MANUAL ACTION`, `NEEDS EXTERNAL ACCESS`, `NOT APPLICABLE`, `BLOCKED`. "Tested" means the named test ran in this workspace and passed. Unless a row says "deployed", the targeted verification was local; §1a records what was verified against production after deploy.
