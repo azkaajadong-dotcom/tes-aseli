@@ -68,6 +68,13 @@ Vercel documents a dedicated, **irreversible** API for exactly this case: `POST 
 - An earlier attempt returned `Response was not valid JSON`.
 - `ai_usage_logs` for both request groups: every first attempt `invalid_output` / `schema_validation` with `output_tokens = 2048` (the balanced cap); the correction attempts also `invalid_output` (2048 and 1670/2207 input tokens). Successful discovery runs from 2026-12-30 consumed `2388`, `2574`, `2679` and `2991` output tokens — above the 2048 default.
 
+**Deployment (2027-01-02, commit `72766f9d994e1341b49c1f9738d31f2ff3b36cbe`):**
+
+- Backend `dpl_HAnn2tUyX48xzuDkwRPdyeNj4QGP` → `https://karsavena-api.vercel.app` — **READY** (Git integration, alias attached)
+- Frontend `dpl_2VHQnyKjzjnUXWrGsjAahPfd4uco` → `https://karsavena.my.id` — **READY** (Git integration, alias attached)
+- Post-deploy smoke: frontend `/` **200**; backend `GET /api/auth/me` **401** JSON; BFF `/api/backend/auth/me` **401** JSON; unknown API path **404** JSON; `POST /api/projects/<uuid>/references/discover` (direct and via BFF) **401** with no `Idempotency-Key`/session = route live and auth-guarded.
+- **Not yet verified by a real production Reference Discovery request:** the deploy is live and the code is in the production build, but no authenticated production request has been executed since deploy (production Supabase has 5 historical discovery runs, the last from 2026-12-30; `ai_usage_logs` has no new discovery rows after the deploy). The operator must sign in and run one Reference Discovery search; expect a 200/201 with 5 leads, `ai_usage_logs` success rows with `prompt_version = 1.1.0`, and `reference_suggestions.source_type` ≤ 60 chars. No production account was created or modified by this pass.
+
 **Root cause (two compounding defects):**
 
 1. **`sourceType` length was never constrained where the model could see it.** `referenceDiscoveryPrompt.schema` used a Zod `.refine()` for the 1–60 rule. `z.toJSONSchema()` (strict-mode-safe, no `minLength`/`maxLength`) does not emit a refine, and the prompt text had no `sourceType` length instruction. DeepSeek therefore wrote descriptive sentence-length labels (e.g. "Peer-reviewed education or anthropology research studies and fieldwork"). The refine then rejected them, the correction retry repeated the same unbounded request, and the `referenceDiscoveryOutputSchema` bounded check could never be reached with a valid value. The database limit `char_length(btrim(source_type)) between 1 and 60` was correctly enforced and was **not** relaxed.
