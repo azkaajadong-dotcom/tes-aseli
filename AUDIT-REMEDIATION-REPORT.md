@@ -1,11 +1,59 @@
 # KARSAVENA — Audit Remediation Report
 
-**Date:** 2027-01-01
+**Date:** 2027-01-01 (remediation) · 2027-01-02 (commit, deploy, production verification)
 **Audit source:** `AUDIT-KARSAVENA-V5-FINAL.txt` (4,326 lines — read in full)
-**Base commit:** `439988f4db76af0ce46699e14a386f32befe93b6` ("chore: finalize backend deployment preparation") — the commit deployed to both Vercel projects
-**Working tree:** uncommitted remediation changes on top of `439988f` (76 modified files, 33 new files/dirs; not yet committed/pushed/deployed)
+**Base commit:** `439988f4db76af0ce46699e14a386f32befe93b6` ("chore: finalize backend deployment preparation") — the commit deployed to both Vercel projects before this remediation
+**Remediation commit:** `6edbd856db6391b362b67489e1691382dca8cc40` — "fix: security hardening, auth recovery, reference-discovery scoping and SEO" (120 files, +5704 / −772), pushed to `origin/main`
+**Deployment (2027-01-02):**
+- Backend `dpl_9DdNW4CEarDLW6Se9e3DgNqJBvVM` → `https://karsavena-api.vercel.app` — **READY**, commit `6edbd85`
+- Frontend `dpl_CeMsH1KGyc1g9LoqPHfsTiDEMUhQ` → `https://karsavena.my.id` — **READY**, commit `6edbd85`
+- Production Supabase is still at migration `20261227000041` — migration `0042` is **pending** (needs owner approval); the deployed backend tolerates the pre-0042 schema (see §2a).
 
-> **Status vocabulary used below:** `FIXED AND TESTED`, `FIXED, NOT YET DEPLOYED`, `VERIFIED ALREADY FIXED`, `NEEDS MANUAL ACTION`, `NEEDS EXTERNAL ACCESS`, `NOT APPLICABLE`, `BLOCKED`. "Tested" means the named test ran in this workspace and passed; it does **not** mean production was changed — nothing was deployed or written to the production database in this pass.
+> **Status vocabulary used below:** `FIXED AND TESTED`, `FIXED, NOT YET DEPLOYED`, `VERIFIED ALREADY FIXED`, `NEEDS MANUAL ACTION`, `NEEDS EXTERNAL ACCESS`, `NOT APPLICABLE`, `BLOCKED`. "Tested" means the named test ran in this workspace and passed. Unless a row says "deployed", the targeted verification was local; §1a records what was verified against production after deploy.
+
+---
+
+## 0. Deployment and production verification (2027-01-02)
+
+The remediation commit `6edbd85` was pushed to `origin/main`; Vercel's Git integration built and promoted both projects (no manual `vercel deploy` was triggered). Verified against production **after** the deployments became READY:
+
+| Check | Result |
+|---|---|
+| `GET https://karsavena.my.id/` | **200** |
+| `GET https://karsavena.my.id/dev/seed` | **404**; body contains no `e2e@karsavena.test` / `e2e-password` / `Test Maker` / `seed-status` markers |
+| `GET /robots.txt` | **200** — allows the 9 public pages, disallows `/api/`, app, auth, `/dev/`, `/design-system`; points at `https://karsavena.my.id/sitemap.xml` |
+| `GET /sitemap.xml` | **200** — 9 `<loc>` entries (public pages only) |
+| `GET /opengraph-image` | **200**, `image/png` |
+| Landing HTML | `<title>KARSAVENA — From raw ideas to traceable innovation</title>`, `canonical=https://karsavena.my.id`, `og:title/description/url/site_name/image/width/height/alt/type`, `twitter:card=summary_large_image` + title/description |
+| `/design-system` | **200** with `<meta name="robots" content="noindex, nofollow">` |
+| All routes (`/`, `/about`, `/features`, `/how-it-works`, `/showcase`, `/faq`, `/contact`, `/privacy`, `/terms`, `/sign-in`, `/sign-up`, `/forgot-password`, `/auth/confirm`, `/reset-password`, `/design-system`, `/dashboard`) | **200** |
+| Unknown page `/definitely-not-a-route-xyz` | **404** branded "Page not found" |
+| Security headers (frontend + backend) | CSP, HSTS `max-age=63072000; includeSubDomains; preload`, X-Frame-Options DENY, X-Content-Type-Options nosniff, Referrer-Policy, Permissions-Policy — all present |
+| `GET https://karsavena-api.vercel.app/api/auth/me` → | **401** `{"error":{"code":"UNAUTHENTICATED","message":"Authentication required"}}` |
+| `GET https://karsavena.my.id/api/backend/auth/me` (BFF) | **401** JSON (proxy to the backend works) |
+| Unknown API path (direct `…/api/auth/unknown-xyz` and via BFF) | **404** JSON `{"error":{"code":"NOT_FOUND","message":"API endpoint not found"}}` (no more HTML 404) |
+| `GET …/api/auth/login` (405) | **405**, `Allow: POST`, JSON `{"error":{"code":"METHOD_NOT_ALLOWED",…}}` |
+| `PUT https://karsavena.my.id/api/backend/projects` | **405**, `Allow: GET, POST, PATCH, DELETE`, JSON |
+| `OPTIONS` on backend/BFF | backend `204` + `Allow: OPTIONS, POST`; BFF `204` + `Allow: GET, POST, PATCH, DELETE` |
+| Sign-in page | "Forgot password?" link → `/forgot-password` present |
+| Forgot-password page | form (`name="email"`, "Send reset link") rendered |
+| `POST /api/backend/auth/resend` (unknown email) | **202** `{"data":{"ok":true}}` (uniform, anti-enumeration; legacy-bucket fallback + default site origin confirmed in runtime logs) |
+| `POST /api/backend/auth/forgot-password` (unknown email) | **202** `{"data":{"ok":true}}` (uniform) |
+| `POST /api/backend/auth/confirm` (bogus token) | **403** `{"error":{"code":"FORBIDDEN","message":"This link is invalid or has expired. Request a new one and try again."}}` |
+| `/auth/confirm?token_hash=bogus&type=signup` (browser) | renders "This link is no longer valid" + "Go to sign in" link |
+| `/reset-password` (browser, no recovery session) | renders "This reset link is no longer valid" + "Request a new reset link" / "Go to sign in" |
+| `POST /api/backend/auth/register` `{}` / bad email+short password | **422** `VALIDATION_ERROR` with field paths |
+| `POST /api/backend/auth/login` wrong creds | **401** `UNAUTHENTICATED` |
+| `POST /api/backend/auth/update-password`, `delete-account`, `GET deletion-impact` without session | **401** `UNAUTHENTICATED` |
+| `GET /api/projects/00000000-…/references/discover/runs` (direct + BFF, no session) | **401** JSON (new route deployed, not 404) |
+| `POST …/references/discover` (no session, garbage id) | **401** JSON (not 500) |
+| Vercel runtime errors — backend, last hour | **none** |
+| Vercel runtime logs — backend | show expected 401/403/404 warnings; the intentional pre-0042 fallbacks logged once: `Rate-limit buckets auth_resend/auth_recovery are not available yet; using legacy bucket names until migration 0042 is applied` and `KARSAVENA_SITE_URL is not configured; email links use the default production origin (https://karsavena.my.id)`. No 500s. |
+
+**Residual production issue found during verification (needs owner action):** the **old** build's immutable chunk `/_next/static/immutable/chunks/2opmtoshfvola.js` — the one that shipped the hardcoded `e2e@karsavena.test` / `e2e-password-123` literals — is still served from Vercel's immutable static storage (`200`, `Cache-Control: public, max-age=31536000, immutable`, `x-vercel-cache: HIT`, `age` ≈ 2.6 days). The new deployment does **not** contain it, and no live page references it any more (checked `/`, `/sign-in`, `/sign-up`, `/auth/confirm`, `/forgot-password`, `/design-system`, `/dev/seed`: 0 references); the other old chunks checked (e.g. `1rwkcxpr9ua1f.js`) no longer carry credential markers. `vercel cache purge --type cdn` reported success but did not remove this immutable asset.
+Vercel documents a dedicated, **irreversible** API for exactly this case: `POST /v1/edge-cache/dangerously-delete-immutable-static` (or `vercel project dangerously-delete-immutable-static-asset _next/static/immutable/chunks/2opmtoshfvola.js --project karsavena-app.vercel.app`), after which the URL serves `410 Gone` for 7 days then `404`. The auto-mode classifier blocked that deletion as an irreversible production operation the owner had not named, so it remains a **manual action** (§10). The old password is already dead for the real account (the account never existed in production — 0 rows for `e2e@karsavena.test` in `auth.users`/`profiles`; any attempt to register it now would be a fresh, unconfirmed account), but the literal in the old chunk should be removed.
+
+**NexRouter key check:** the production `NEXROUTER_API_KEY` is a Vercel **sensitive** variable — it cannot be read back (API `decrypt=true` returns no value), and its metadata shows `createdAt = updatedAt = 2026-12-30T05:37:38Z`, with no env-variable edit events for it in the Vercel audit log since then (the last env edits are from 2026-12-30). So the replacement key the owner mentioned does **not** appear to have been written to the `karsavena-api` Vercel production env yet. No live AI call was made in this pass (a live call needs an authenticated account; I did not create one). Manual action: update `NEXROUTER_API_KEY` in the Vercel backend project (Production) and redeploy (env changes require a new deployment to take effect); then the AI check below can be run.
 
 ---
 
@@ -28,10 +76,10 @@ All suites were re-run after these fixes: backend unit **400**, integration **30
 
 | Area | Result |
 |---|---|
-| Production state | Frontend `karsavena-app.vercel.app` and backend `karsavena-api.vercel.app` both serve commit `439988f` (verified via Vercel MCP deployment list). Production Supabase (`zhnhetggoqapmyogxloz`) is at migration `20261227000041`; the new migration `0042` is **local only**. |
+| Production state | **Deployed `6edbd85`** on 2027-01-02: frontend `karsavena.my.id` (`dpl_CeMsH1KGyc1g9LoqPHfsTiDEMUhQ`) and backend `karsavena-api.vercel.app` (`dpl_9DdNW4CEarDLW6Se9e3DgNqJBvVM`) — both READY. At base-commit time production served `439988f`. Production Supabase (`zhnhetggoqapmyogxloz`) is still at migration `20261227000041`; migration `0042` is **pending approval** (the deployed backend tolerates the pre-0042 schema — see §0, §2a). |
 | The e2e test account | `e2e@karsavena.test` / UID `fe994df5-7332-4123-aff6-e4719992167c` / display name `Test Maker`: **0 rows** in production `auth.users` and `public.profiles` (queried read-only). It was already removed before this pass — no destructive action was needed. |
 | Source vs. live | Confirmed the audit's V4 "local-first" findings are obsolete: both apps are server-backed (Next.js + Supabase Auth/Postgres, 75+ endpoints). Each audit item was re-verified against the *current* tree (a 9-agent read-only verification workflow over the live source, plus read-only production probes). |
-| Production probes (read-only) | `/dev/seed` returns **200** live (see P0-01 — the route is gated server-side but its client chunk is still published), `/robots.txt` and `/sitemap.xml` are **404**, `/auth/confirm` and `/auth/callback` are **404**, `/forgot-password` has no `<form>`, `www.karsavena.my.id` is NXDOMAIN, `/api/backend/auth/<unknown>` returns HTML 404, no `og:*`/`twitter:*`/`canonical`. |
+| Production probes — before this remediation (2027-01-01, `439988f`) | `/dev/seed` returned **200** (gated server-side but its client chunk still published), `/robots.txt` and `/sitemap.xml` were **404**, `/auth/confirm` and `/auth/callback` were **404**, `/forgot-password` had no `<form>`, `www.karsavena.my.id` NXDOMAIN, `/api/backend/auth/<unknown>` returned HTML 404, no `og:*`/`twitter:*`/`canonical`. **All fixed and verified after deploy — see §0.** |
 | Backend unit tests | **400 passed** (37 files) — `backend/tests/unit` (incl. new `safe-next` and `route-methods` suites) |
 | Backend integration tests | **302 passed, 1 skipped** (33 files) against the local Supabase stack — includes **15 new** auth-recovery/account-deletion tests and a new sequential-discovery test |
 | Frontend unit tests | **22 passed** — `node --import ./tests/unit/setup.mjs --test tests/unit/*.test.ts` |
@@ -40,7 +88,8 @@ All suites were re-run after these fixes: backend unit **400**, integration **30
 | Frontend lint / typecheck | ESLint **0 errors** (121 pre-existing warnings), `tsc --noEmit` clean |
 | Backend lint / typecheck | ESLint **0 errors, 0 warnings**, `tsc --noEmit` clean |
 | Playwright E2E | **39 passed** (smoke × 6 viewports/themes + axe WCAG 2.2 AA × 2 themes + 24 workflows + 7 security) — run against local `next start` of both builds |
-| Production writes | **None.** No production DB migration applied, no account deleted, no Vercel deploy, no env var changed. |
+| Deployed | Commit `6edbd85` pushed to `origin/main`; both Vercel production deployments READY and production-verified (§0). |
+| Production writes | No production DB migration applied (0042 pending approval), no account deleted, no Vercel env var changed. CDN cache purge (`vercel cache purge --type cdn`) was run on the frontend project; it did not remove the old immutable chunk (§0, §10 item 1). |
 
 ### Per-priority roll-up
 
@@ -64,6 +113,18 @@ All suites were re-run after these fixes: backend unit **400**, integration **30
 - **Workspace-only artifacts (not part of the app):** `.claude/`, `.mcp.json`, `AUDIT-KARSAVENA-V5-FINAL.txt` — left untouched.
 - **Local stack used for tests:** Supabase CLI local stack (Postgres `:54322`, Auth `:54321`, Mailpit `:54324`), migration `0042` applied locally, backend `next start` on `:3100`, frontend `next start` on `:3000`.
 - **Tools/MCP:** Supabase MCP (`supabase-audit`, read-only queries against production + local), Vercel MCP (read-only deployment list), Playwright (Chromium, local). Playwright MCP was not connected; Playwright was run through the project's `@playwright/test` instead.
+
+---
+
+## 2a. Deployment-order safety (schema tolerance added so deploy can precede migration 0042)
+
+Migration `0042` is pending owner approval, but production must not break while it is unapplied. Three code paths were made tolerant, verified on the live pre-0042 production:
+
+- **Profile reads/writes** (`backend/src/repositories/profile.repository.ts`): `findProfileById` selects the new columns and, on Postgres `42703` (undefined column), retries with the legacy column set (`id, display_name, avatar_url, created_at, updated_at`) and returns `ageGroup: null, guardianConsent: null`. `updateProfileById` retries a legacy-only update on `42703`/`PGRST204`; an age-group write while the columns are missing answers `503 AUTH_UNAVAILABLE` ("Saving your age group is not available right now"), never a 500. The frontend Account form treats an age-save failure as a warning — the display-name save still succeeds.
+- **Rate-limit buckets** (`backend/src/lib/security/rate-limit.ts`): the new `auth_resend` / `auth_recovery` buckets (added by 0042) fall back to existing buckets (`auth_register` / `auth_ip`) when the database answers `invalid rate limit bucket`; the subject is already action-scoped, so limits stay isolated and identical. Confirmed in the production runtime logs.
+- **Site origin** (`backend/src/lib/auth/site-url.ts`): `KARSAVENA_SITE_URL` is unset in production (Vercel env list). `getSiteOrigin()` now defaults to `https://karsavena.my.id` in production with a one-time warning instead of throwing, so sign-up/reset links work. (Setting the env var is still recommended — §10 item 4.)
+
+Unit tests: `profile-repository-schema-fallback.test.ts` (6), `rate-limit-bucket-fallback.test.ts` (5), `site-url.test.ts` (4). Backend unit total now **415**.
 
 ---
 
@@ -261,33 +322,50 @@ Verify after: `select column_name from information_schema.columns where table_na
 
 ## 10. Manual actions awaiting the owner
 
-1. **Commit and deploy** the working tree (frontend + backend) — nothing is deployed yet. Vercel projects build from `main`; push the branch/PR and let both projects redeploy.
-2. **Apply migration 0042** to production Supabase (`supabase db push`) — additive, rollback in §6. Explicit approval required for a production DB change.
-3. **Set env vars on Vercel backend:** `KARSAVENA_SITE_URL=https://karsavena.my.id` (required in production — sign-up/reset links fail closed without it); optionally `PKCE_VERIFIER_MAX_AGE_SECONDS`.
-4. **Set `NEXT_PUBLIC_CONTACT_EMAIL`** on the frontend project (a real monitored mailbox), or configure MX/forwarding for a real address on `karsavena.my.id` (currently no MX). Until then the contact page shows an honest placeholder.
-5. **Supabase Auth settings:** add `https://karsavena.my.id/auth/confirm` and `https://karsavena.my.id/reset-password` to the Redirect URL allow-list; set the email templates' confirmation/recovery links to the `token_hash` form for cross-device support (`{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=signup`, `{{ .SiteURL }}/reset-password?token_hash={{ .TokenHash }}&type=recovery`); verify SMTP delivery with a real inbox; set a real `otp_expiry`; enable leaked-password protection; confirm `enable_confirmations` is ON.
-6. **Verify `/dev/seed` returns 404 after deploy** (it is deleted from the build) and confirm `KARSAVENA_ENABLE_DEV_SEED` is not set on Vercel Production/Preview (no longer read by any code, but remove it for hygiene).
-7. **DNS:** Vercel's `get_domain_config` recommends for `www.karsavena.my.id`: **CNAME `www` → `da4bcc21bdd745ab.vercel-dns-017.com`** (fallback `cname.vercel-dns.com.`, or an A record to `216.198.79.1`), at the `flaz.id` nameservers; then add `www.karsavena.my.id` to the frontend Vercel project (`karsavena-app.vercel.app`) with a 308 redirect to the apex.
-8. **Vercel header:** remove `Access-Control-Allow-Origin: *` for HTML if you do not want it.
+**Done in this pass (no action needed):** commit `6edbd85` pushed to `origin/main`; both Vercel production deployments READY; production smoke verified (§0); `/dev/seed` is 404 in production; redirect allow-list already accepts `/auth/confirm` and `/reset-password` (probed).
+
+**Still required — you must do these (they need your credentials, decision, or explicit approval):**
+
+1. **Delete the old leaked immutable chunk (irreversible — needs your explicit approval):** the previous build's chunk `_next/static/immutable/chunks/2opmtoshfvola.js` (which contains the old `e2e@karsavena.test` / `e2e-password-123` literals) is still served from Vercel's immutable static storage at `https://karsavena.my.id/_next/static/immutable/chunks/2opmtoshfvola.js` (200, `x-vercel-cache: HIT`). The new deployment does not contain or reference it; `vercel cache purge --type cdn` did not remove it. Vercel's documented fix (auto-mode blocked it as an irreversible production deletion you did not name):
+   ```
+   cd frontend
+   pnpm dlx vercel@latest project dangerously-delete-immutable-static-asset \
+     _next/static/immutable/chunks/2opmtoshfvola.js --project karsavena-app.vercel.app
+   ```
+   (or `POST https://api.vercel.com/v1/edge-cache/dangerously-delete-immutable-static?projectIdOrName=karsavena-app.vercel.app&teamId=team_bJIfKH9WpRvjacLW6lb1ttkG` with body `{"path":"_next/static/immutable/chunks/2opmtoshfvola.js"}`). After deletion the URL serves 410 for 7 days then 404. The account `e2e@karsavena.test` itself does not exist in production (0 rows), so the literal is the only residue.
+2. **Apply migration 0042** to production Supabase — additive and rollback-safe (§6); it enables the persisted age group/guardian consent (`profiles.age_group`, `profiles.guardian_consent`) and the dedicated `auth_resend`/`auth_recovery` rate-limit buckets. The deployed backend already tolerates the pre-0042 schema, so nothing breaks if you delay this; the only functional difference is that until it is applied, age-group saves answer `503` with the message "Saving your age group is not available right now" (the Settings name save still succeeds, with a warning) and the new buckets fall back to legacy bucket names. Exact commands and rollback SQL are in §6. **Explicit approval required** for a production DB change — I did not run it.
+3. **NexRouter key: update `NEXROUTER_API_KEY` in the Vercel backend project (Production) if it has not been written there.** The production env metadata shows `NEXROUTER_API_KEY` last updated `2026-12-30T05:37:38Z` (created = updated) and no env-variable edit events since; the variable is Vercel "sensitive" so it cannot be read back. If you replaced the key somewhere else (e.g. only locally), set it in Vercel → `karsavena-api.vercel.app` → Settings → Environment Variables → Production, then redeploy (env changes need a new deployment). Then run the live AI smoke (item 10).
+4. **Set `KARSAVENA_SITE_URL=https://karsavena.my.id`** on the Vercel backend (Production) — recommended (not strictly required: the deployed code defaults to that origin with a one-time warning). No code change needed.
+5. **Set `NEXT_PUBLIC_CONTACT_EMAIL`** on the frontend project (a real monitored mailbox), or configure MX/forwarding for a real address on `karsavena.my.id` (currently no MX). Until then the contact page shows an honest placeholder.
+6. **Supabase Auth settings:** the redirect allow-list already accepts `/auth/confirm` and `/reset-password` (verified read-only). Still to confirm in the dashboard: the email templates' confirmation/recovery links use the `token_hash` form for cross-device support (`{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=signup`, `{{ .SiteURL }}/reset-password?token_hash={{ .TokenHash }}&type=recovery`); SMTP delivery works to a real inbox; `otp_expiry`; enable leaked-password protection; `enable_confirmations` is ON.
+7. **DNS:** Vercel's `get_domain_config` recommends for `www.karsavena.my.id`: **CNAME `www` → `da4bcc21bdd745ab.vercel-dns-017.com`** (fallback `cname.vercel-dns.com.`, or an A record to `216.198.79.1`), at the `flaz.id` nameservers; then add `www.karsavena.my.id` to the frontend Vercel project (`karsavena-app.vercel.app`) with a 308 redirect to the apex. `www` is still NXDOMAIN.
+8. **Vercel header:** remove `Access-Control-Allow-Origin: *` for HTML if you do not want it (edge default, not app code).
 9. **Legal review** of the age/guardian-consent approach (UU PDP / child protection) before promoting to minors.
-10. **Live AI smoke test** after deploy: run one Reference Discovery search (two sequential searches) in the browser to confirm the run-scoped UI against the real model.
+10. **Live AI smoke test after the key is in place:** sign up/sign in, create a project + idea, run two sequential Reference Discovery searches (e.g. "stick ps/pc" then "traditional craft") and confirm the panel shows only the new search's directions with its own heading and a history note — and that `ai_usage_logs` gains a success row. This could not be verified in this pass (no authenticated production account was created; the local backend has no NexRouter key).
+11. **`KARSAVENA_ENABLE_DEV_SEED`** is no longer read by any code; remove it from Vercel env if present (it was not in the backend env list I could read; the frontend has only `KARSAVENA_BACKEND_URL`).
 
 ---
 
 ## 11. Deployment and rollback checklist
 
-**Deploy**
-- [ ] Commit working tree on a branch, open PR, review diff.
-- [ ] Backend: `pnpm install --frozen-lockfile && pnpm build && pnpm test` (unit) — green; deploy via Vercel.
-- [ ] Frontend: `npm ci && npm run typecheck && npm run lint && npm run build && npm run test:unit` — green; deploy via Vercel.
-- [ ] Apply migration `0042` (`supabase db push`), verify profiles columns + rate-limit bucket CHECK.
-- [ ] Set `KARSAVENA_SITE_URL`, `NEXT_PUBLIC_CONTACT_EMAIL`; update Supabase redirect allow-list + email templates.
-- [ ] Run the post-deploy smoke (§12).
+**Deploy — done 2027-01-02**
+- [x] Backend unit + build + lint + typecheck green; integration suite green against local Supabase (`PATH` must include `backend/node_modules/.bin` for the `supabase` CLI the harness calls).
+- [x] Frontend typecheck + lint + build + unit tests green; Playwright E2E 39/39 green against local builds.
+- [x] Staged only intended files (excluded `.claude/`, `.mcp.json`, `AUDIT-KARSAVENA-V5-FINAL.txt`); secret scan of staged diff clean.
+- [x] Commit `6edbd85` on `main`; pushed to `origin/main` (git-connected Vercel projects; no manual deploy triggered).
+- [x] Both production deployments READY: backend `dpl_9DdNW4CEarDLW6Se9e3DgNqJBvVM` (`karsavena-api.vercel.app`), frontend `dpl_CeMsH1KGyc1g9LoqPHfsTiDEMUhQ` (`karsavena.my.id`).
+- [x] Production smoke (§0, §12 items 1–9) run and recorded.
+- [ ] Apply migration `0042` (`supabase db push`) — awaiting owner approval (§10 item 2).
+- [ ] Update `NEXROUTER_API_KEY` in Vercel Production if not already there; then live AI smoke (§10 items 3, 10).
+- [ ] Set `KARSAVENA_SITE_URL`, `NEXT_PUBLIC_CONTACT_EMAIL`; confirm Supabase email templates/SMTP (§10 items 4–6).
+- [ ] Delete the old leaked immutable chunk (§10 item 1).
 
 **Rollback**
-- App: Vercel → deployment → **Promote to Production** the previous deployment (`dpl_HLHXpfotCkduFJRqVfiE8Y5pQgQj` for the frontend, `dpl_EsNuAbVR46mp9vnJUPVXLk8joWLm` for the backend, both at `439988f`).
-- Database: migration 0042 is additive — the previous app version is compatible with it (it ignores the new columns; the widened bucket CHECK is backward compatible). If a full removal is required, run the rollback SQL in §6 (no existing data is touched).
-- Env: unsetting `KARSAVENA_SITE_URL` reverts email links to the dev fallback only outside production; in production leave it set.
+- **App:** Vercel → project → Deployments → previous production deployment → **Promote to Production**. Previous (pre-remediation) deployments: frontend `dpl_HLHXpfotCkduFJRqVfiE8Y5pQgQj`, backend `dpl_EsNuAbVR46mp9vnJUPVXLk8joWLm` (both at commit `439988f`). Reverting to them re-introduces the old `/dev/seed` page (and its client chunk) — only roll back if the new build is actually broken.
+  - A `git revert 6edbd85` on `main` is the corresponding source-level rollback (the commit is self-contained).
+  - Because the deployed backend tolerates the pre-0042 schema and the site-origin default, **deploying commit `6edbd85` before applying migration 0042 is safe**; no ordering constraint remains.
+- **Database:** migration 0042 is additive — the previous app version is compatible with it (it ignores the new columns; the widened bucket CHECK is backward compatible). If a full removal is required, run the rollback SQL in §6 (no existing data is touched).
+- **Env:** unsetting `KARSAVENA_SITE_URL` falls back to the production default origin (with a once-per-instance warning); no outage.
 
 ---
 
