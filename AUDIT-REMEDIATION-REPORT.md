@@ -59,6 +59,35 @@ Vercel documents a dedicated, **irreversible** API for exactly this case: `POST 
 
 ---
 
+## 0a. Reference Discovery production failure (2027-01-02) — root cause and fix
+
+**Reported (Vercel runtime logs, production `dpl_FSxmkWTjHWNmgtNuZ9W6ByBqTaqd`, commit `6216361`, code `6edbd85`):**
+
+- `12:28:15` (05:28:15Z) `AI structured output failed validation after correction` → `Schema validation failed: suggestions.0.sourceType through suggestions.4.sourceType: sourceType must be 1-60 characters`; API returned `502 AI_INVALID_OUTPUT`.
+- `12:28:53` (05:28:53Z) the same schema failure on all five suggestions.
+- An earlier attempt returned `Response was not valid JSON`.
+- `ai_usage_logs` for both request groups: every first attempt `invalid_output` / `schema_validation` with `output_tokens = 2048` (the balanced cap); the correction attempts also `invalid_output` (2048 and 1670/2207 input tokens). Successful discovery runs from 2026-12-30 consumed `2388`, `2574`, `2679` and `2991` output tokens — above the 2048 default.
+
+**Root cause (two compounding defects):**
+
+1. **`sourceType` length was never constrained where the model could see it.** `referenceDiscoveryPrompt.schema` used a Zod `.refine()` for the 1–60 rule. `z.toJSONSchema()` (strict-mode-safe, no `minLength`/`maxLength`) does not emit a refine, and the prompt text had no `sourceType` length instruction. DeepSeek therefore wrote descriptive sentence-length labels (e.g. "Peer-reviewed education or anthropology research studies and fieldwork"). The refine then rejected them, the correction retry repeated the same unbounded request, and the `referenceDiscoveryOutputSchema` bounded check could never be reached with a valid value. The database limit `char_length(btrim(source_type)) between 1 and 60` was correctly enforced and was **not** relaxed.
+2. **The output budget was too small for a 5-lead discovery answer.** `AI_MAX_OUTPUT_TOKENS_BALANCED` defaulted to `2048` and is not set in Vercel Production. Discovery answers were truncated at exactly 2048 tokens → `Response was not valid JSON`; the correction retry (which re-sends the previous answer plus errors) truncated again. Truncated responses were also not distinguished from schema failures, so the retry was always spent.
+
+**Fix (database 60-character limit unchanged):**
+
+- `src/prompts/references/reference-discovery.prompt.ts` (prompt `references.discovery` v1.0.0 → **v1.1.0**): `sourceType` is now `z.string().overwrite(normalize).describe(...).refine(1..60)`. `.describe()` is emitted in the provider JSON schema (`description` tells the model the 1–60 limit and gives short examples, with no `minLength`/`maxLength` keywords so strict mode stays valid); `.overwrite()` deterministically normalizes any label before validation/persistence: collapse whitespace + trim, return unchanged when ≤ 60 Unicode code points, otherwise cut at the last word boundary within 60 (stripping trailing punctuation and a dangling "and"/"of"/…), hard-cut at 60 code points as a fallback, code-point-safe (matches Postgres `char_length`), blank stays blank so the 1-character minimum still rejects it. The same schema is used by `referenceDiscoveryOutputSchema` as defense in depth. The prompt also now states: `sourceType: a SHORT label of at most 60 characters … Never write a full sentence`.
+- `src/services/ai.service.ts`: output that hit the output-token cap (`finish_reason` `length`/`max_tokens`, or invalid JSON that consumed the whole `maxOutputTokens` budget) is recorded as `error_code = output_truncated` and **skips the correction retry** (re-sending the same schema at the same cap cannot succeed and wastes tokens). Invalid JSON / schema failures still get at most one correction retry, with the same safe error summary. Failure logs now include `finishReason`, `outputUsed`, `outputBudget`, `responseMode` (`json_schema` vs `json_object`) and `failureReason` (`invalid_json` vs `schema_validation`) — never raw model output, prompts, API keys or secrets.
+- `src/lib/env/server.ts`, `.env.example`, `PRODUCTION_ENVIRONMENT.md`: `AI_MAX_OUTPUT_TOKENS_BALANCED` default `2048` → `4096` (matching `_REASONING`), so a 5-lead discovery answer fits. No Vercel env change is needed; a new deployment picks up the new default.
+
+**Provider request configuration inspected:** production Vercel env has `NEXROUTER_MODEL_CAPABILITIES` set (encrypted; created 2026-12-30) and `NEXROUTER_MODEL_BALANCED` → `deepseek-v4.1-flash-1214`. `buildChatPayload` sends `response_format: { type: "json_schema", json_schema: { name, schema, strict: true } }` when the model profile reports `structuredOutputs` (and `json_object` otherwise); `buildJsonSchema` emits the Zod schema without `$schema` and — verified by a new contract test — with `sourceType.description` describing the 60-character limit and no `minLength`/`maxLength` keywords. The actual decrypted capability value cannot be read through the Vercel API (encrypted), so the failure log now records `responseMode` (`json_schema` vs `json_object`); the next production failure will show which mode was used. Structured output is correctly gated and passed; the defect was the schema/prompt content and the output cap, not the request wiring.
+
+**Tests added / updated:**
+
+- `tests/unit/reference-intelligence-service.test.ts`: reproduces the production failure — all five `sourceType` values > 60 chars are normalized, validated and persisted, one provider call, no correction; blank `sourceType` still rejected (`AI_INVALID_OUTPUT`, nothing persisted); `normalizeReferenceDiscoverySourceType` boundary/Unicode/whitespace tests; JSON-schema contract asserts the provider schema carries `sourceType.description` with the 60 limit and no `minLength`/`maxLength`; prompt-schema parse normalizes an over-long label instead of rejecting it.
+- `tests/unit/ai-service.test.ts`: invalid-JSON first attempt → one correction succeeds (production 12:28:15 regression); truncated response (`finish_reason: "length"`, and the budget-exhausted variant) skips the correction retry, records `output_truncated`, and calls the provider once; failure log contains only safe diagnostics (`finishReason`, `outputUsed`, `outputBudget`, `failureReason`) and never raw output or secrets.
+- `tests/integration/api-reference-intelligence.test.ts`: end-to-end through the real route — five over-long `sourceType` values persist with `char_length(source_type) <= 60` and leading meaning preserved; invalid JSON is corrected once and succeeds. Prompt version assertions updated to `1.1.0`.
+- Run: backend unit **422/422 passed** (40 files), integration `api-reference-intelligence.test.ts` **12/12**, backend `tsc --noEmit` clean, `eslint .` clean, `pnpm build` succeeded.
+
 ## 1. Status summary
 
 ### What this pass actually proved

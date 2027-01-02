@@ -555,7 +555,7 @@ describeApi("Phase 4C API end-to-end — reference intelligence", () => {
     );
     expect(run.rows[0]).toMatchObject({
       prompt_id: "references.discovery",
-      prompt_version: "1.0.0",
+      prompt_version: "1.1.0",
       model_id: "mock/balanced",
       validation_status: "schema_validated",
       created_by: owner.id,
@@ -676,6 +676,73 @@ describeApi("Phase 4C API end-to-end — reference intelligence", () => {
     expect(second.body.data.replay).toBe(true);
     expect(second.body.data.runId).toBe(first.body.data.runId);
     expect(mock.requests).toHaveLength(1);
+  });
+
+  it("recovers from the two production discovery failures: 5 over-long sourceTypes are normalized and persisted, and invalid JSON is corrected once", async () => {
+    const owner = await registerUser("ri-disc-regression-owner");
+    const projectId = await createProject(owner);
+    const ideaId = await createIdea(owner, projectId);
+
+    // Regression 1 (production 2027-01-02 12:28:53): all five sourceType
+    // values exceed the 60-character database limit. They must be normalized
+    // to <= 60 chars and persisted, not rejected with AI_INVALID_OUTPUT.
+    const overLongTypes = [
+      "Peer-reviewed academic journal articles and systematic literature reviews on flexible photovoltaic materials",
+      "Government and intergovernmental standards documents, technical regulations and certification frameworks",
+      "Independent industry and market research reports covering wearable energy harvesting and portable power",
+      "Institutional heritage inventories, museum collection catalogues and ethnographic documentation records",
+      "Manufacturer product datasheets, safety certificates and publicly available technical specification sheets",
+    ];
+    mock.setHandler(() => ({
+      content: JSON.stringify({
+        searchKeywords: ["flexible photovoltaic"],
+        suggestions: overLongTypes.map((sourceType, index) => ({
+          title: `Lead ${index + 1}`,
+          sourceType,
+          relevanceExplanation: "Relevant lead.",
+          searchKeywords: ["flexible photovoltaic"],
+          whatToLookFor: "What to look for.",
+          verificationSteps: ["Verify it exists."],
+        })),
+      }),
+    }));
+    mock.requests.length = 0;
+    const normalized = await discover(owner, projectId, { body: { ideaId, count: 5 } });
+    expect(normalized.status).toBe(201);
+    expect(normalized.body.data.suggestions).toHaveLength(5);
+    for (const suggestion of normalized.body.data.suggestions) {
+      expect(suggestion.sourceType.length).toBeGreaterThanOrEqual(1);
+      expect(suggestion.sourceType.length).toBeLessThanOrEqual(60);
+    }
+    // Persisted rows satisfy the DB constraint and keep the leading meaning.
+    const rows = await admin.query(
+      "select source_type, char_length(source_type) as len from public.reference_suggestions where discovery_run_id = $1 order by title",
+      [normalized.body.data.runId],
+    );
+    expect(rows.rows).toHaveLength(5);
+    for (const row of rows.rows) {
+      expect(row.len).toBeGreaterThanOrEqual(1);
+      expect(row.len).toBeLessThanOrEqual(60);
+    }
+    expect(String(rows.rows[0]!.source_type)).toContain("Peer-reviewed academic journal");
+    // Exactly one provider call — the over-long labels no longer trigger a correction retry.
+    expect(mock.requests).toHaveLength(1);
+
+    // Regression 2 (production 2027-01-02 12:28:15): first attempt is invalid
+    // JSON; the single controlled correction retry returns valid JSON and the
+    // request succeeds.
+    let call = 0;
+    mock.setHandler(() => {
+      call += 1;
+      if (call === 1) return { content: '{"searchKeywords":["solar"],"suggestions":[{"title":"cut off' };
+      return { content: validReferenceDiscoveryJson() };
+    });
+    mock.requests.length = 0;
+    const corrected = await discover(owner, projectId, { body: { ideaId, count: 2 } });
+    expect(corrected.status).toBe(201);
+    expect(corrected.body.data.corrected).toBe(true);
+    expect(corrected.body.data.suggestions).toHaveLength(2);
+    expect(mock.requests).toHaveLength(2);
   });
 
   it("keeps sequential discovery runs separate: run-scoped listing, latest-run summaries, requested count cap and recorded search direction", async () => {

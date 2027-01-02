@@ -78,7 +78,9 @@ const serverEnvSchema = z.object({
   AI_QUOTA_CONCURRENT: z.coerce.number().int().positive().default(2),
   AI_MAX_INPUT_CHARS: z.coerce.number().int().positive().default(60000),
   AI_MAX_OUTPUT_TOKENS_FAST: z.coerce.number().int().positive().default(512),
-  AI_MAX_OUTPUT_TOKENS_BALANCED: z.coerce.number().int().positive().default(2048),
+  // Reference discovery (5 leads) produced 2,388-2,991 output tokens in
+  // production; the previous 2048 default cut the JSON off mid-object.
+  AI_MAX_OUTPUT_TOKENS_BALANCED: z.coerce.number().int().positive().default(4096),
   AI_MAX_OUTPUT_TOKENS_REASONING: z.coerce.number().int().positive().default(4096),
   AI_CONTEXT_MAX_CHARS: z.coerce.number().int().positive().default(20000),
 

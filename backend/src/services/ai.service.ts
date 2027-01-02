@@ -607,23 +607,56 @@ export async function generateStructured<TSchema extends z.ZodType>(
             throw invokeError;
           }
 
+          const firstCompletion = firstOutcome.completion;
           const firstParsed =
-            firstOutcome.completion !== null
-              ? parseAndValidate(prompt.schema, firstOutcome.completion.content)
+            firstCompletion !== null
+              ? parseAndValidate(prompt.schema, firstCompletion.content)
               : null;
+          const firstFailure = firstParsed && !firstParsed.ok ? firstParsed : null;
+          const firstTruncated =
+            firstCompletion !== null &&
+            firstFailure !== null &&
+            isTruncatedCompletion(firstCompletion, maxOutputTokens, firstFailure.reason);
 
           if (!firstParsed || !firstParsed.ok) {
             await finalizeBufferedAttempts(first.buffered, cost, {
               lastStatus: firstOutcome.error ? undefined : "invalid_output",
-              lastErrorCode: firstOutcome.error ? undefined : "schema_validation",
+              lastErrorCode: firstOutcome.error
+                ? undefined
+                : firstTruncated
+                  ? "output_truncated"
+                  : "schema_validation",
             });
             if (firstOutcome.error) throw toAppError(firstOutcome.error.info);
+
+            // A response cut off by the output-token limit cannot be repaired
+            // by re-sending the same schema at the same cap (the correction
+            // prompt is even larger) — skip the paid correction retry.
+            if (firstTruncated) {
+              logger.warn(
+                "AI structured output truncated at the output-token limit; skipping correction retry",
+                {
+                  feature: input.task,
+                  promptId: prompt.id,
+                  promptVersion: prompt.version,
+                  finishReason: firstCompletion?.finishReason ?? null,
+                  outputUsed: firstCompletion?.usage.outputTokens ?? null,
+                  outputBudget: maxOutputTokens,
+                  responseMode: preflight.capabilities.structuredOutputs
+                    ? "json_schema"
+                    : "json_object",
+                  failureReason: firstFailure?.reason ?? "unknown",
+                  errorSummary: firstFailure?.error ?? "unknown",
+                },
+              );
+              throw new AppError("AI_INVALID_OUTPUT", "AI response did not match the expected format");
+            }
           } else {
             await finalizeBufferedAttempts(first.buffered, cost);
             return {
               data: firstParsed.data,
-              modelId: firstOutcome.completion!.modelUsed,
-              usage: firstOutcome.completion!.usage,
+              modelId: firstCompletion!.modelUsed,
+              usage: firstCompletion!.usage,
               corrected: false,
               requestGroupId,
             };
@@ -634,7 +667,14 @@ export async function generateStructured<TSchema extends z.ZodType>(
               feature: input.task,
               promptId: prompt.id,
               promptVersion: prompt.version,
-              errorSummary: firstParsed?.ok === false ? firstParsed.error : "unknown",
+              finishReason: firstCompletion?.finishReason ?? null,
+              outputUsed: firstCompletion?.usage.outputTokens ?? null,
+              outputBudget: maxOutputTokens,
+              responseMode: preflight.capabilities.structuredOutputs
+                ? "json_schema"
+                : "json_object",
+              failureReason: firstFailure?.reason ?? "unknown",
+              errorSummary: firstFailure?.error ?? "unknown",
             });
             throw new AppError("AI_INVALID_OUTPUT", "AI response did not match the expected format");
           }
@@ -643,7 +683,7 @@ export async function generateStructured<TSchema extends z.ZodType>(
           const correctionUser = [
             "Your previous response was not valid for the required JSON schema.",
             "Validation errors:",
-            firstParsed?.ok === false ? firstParsed.error : "unknown",
+            firstFailure?.error ?? "unknown",
             "",
             "Return ONLY a corrected JSON object that satisfies the schema. Do not add commentary.",
           ].join("\n");
@@ -674,7 +714,7 @@ export async function generateStructured<TSchema extends z.ZodType>(
               messages: [
                 { role: "system", content: prompt.system },
                 { role: "user", content: input.userContent },
-                { role: "assistant", content: firstOutcome.completion!.content.slice(0, 8000) },
+                { role: "assistant", content: (firstOutcome.completion?.content ?? "").slice(0, 8000) },
                 { role: "user", content: correctionUser },
               ],
               maxOutputTokens,
@@ -691,22 +731,39 @@ export async function generateStructured<TSchema extends z.ZodType>(
             throw invokeError;
           }
 
+          const secondCompletion = secondOutcome.completion;
           const secondParsed =
-            secondOutcome.completion !== null
-              ? parseAndValidate(prompt.schema, secondOutcome.completion.content)
+            secondCompletion !== null
+              ? parseAndValidate(prompt.schema, secondCompletion.content)
               : null;
+          const secondFailure = secondParsed && !secondParsed.ok ? secondParsed : null;
+          const secondTruncated =
+            secondCompletion !== null &&
+            secondFailure !== null &&
+            isTruncatedCompletion(secondCompletion, maxOutputTokens, secondFailure.reason);
 
           if (!secondParsed || !secondParsed.ok) {
             await finalizeBufferedAttempts(second.buffered, cost, {
               lastStatus: secondOutcome.error ? undefined : "invalid_output",
-              lastErrorCode: secondOutcome.error ? undefined : "schema_validation",
+              lastErrorCode: secondOutcome.error
+                ? undefined
+                : secondTruncated
+                  ? "output_truncated"
+                  : "schema_validation",
             });
             if (secondOutcome.error) throw toAppError(secondOutcome.error.info);
             logger.warn("AI structured output failed validation after correction", {
               feature: input.task,
               promptId: prompt.id,
               promptVersion: prompt.version,
-              errorSummary: secondParsed?.ok === false ? secondParsed.error : "unknown",
+              finishReason: secondCompletion?.finishReason ?? null,
+              outputUsed: secondCompletion?.usage.outputTokens ?? null,
+              outputBudget: maxOutputTokens,
+              responseMode: preflight.capabilities.structuredOutputs
+                ? "json_schema"
+                : "json_object",
+              failureReason: secondFailure?.reason ?? "unknown",
+              errorSummary: secondFailure?.error ?? "unknown",
             });
             throw new AppError("AI_INVALID_OUTPUT", "AI response did not match the expected format");
           }
@@ -726,15 +783,19 @@ export async function generateStructured<TSchema extends z.ZodType>(
   );
 }
 
+type StructuredParseFailureReason = "invalid_json" | "schema_validation";
+
 function parseAndValidate<S extends z.ZodType>(
   schema: S,
   content: string,
-): { ok: true; data: z.output<S> } | { ok: false; error: string } {
+):
+  | { ok: true; data: z.output<S> }
+  | { ok: false; error: string; reason: StructuredParseFailureReason } {
   let json: unknown;
   try {
     json = JSON.parse(stripCodeFences(content));
   } catch {
-    return { ok: false, error: "Response was not valid JSON" };
+    return { ok: false, error: "Response was not valid JSON", reason: "invalid_json" };
   }
   const result = schema.safeParse(json);
   if (!result.success) {
@@ -742,9 +803,38 @@ function parseAndValidate<S extends z.ZodType>(
       .slice(0, 10)
       .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
       .join("; ");
-    return { ok: false, error: `Schema validation failed: ${summary}` };
+    return {
+      ok: false,
+      error: `Schema validation failed: ${summary}`,
+      reason: "schema_validation",
+    };
   }
   return { ok: true, data: result.data as z.output<S> };
+}
+
+/**
+ * Detect a response that was cut off by the output-token cap.
+ *
+ * The provider reports `finish_reason = "length"` when generation hit
+ * `maxOutputTokens`; some OpenAI-compatible gateways omit/rename that, so a
+ * response that consumed (almost) the whole output budget AND is not valid
+ * JSON is treated as truncated too. Truncation is deterministic at
+ * temperature 0 with the same cap, so the one correction retry is skipped for
+ * it instead of spending tokens on a request that cannot succeed.
+ */
+function isTruncatedCompletion(
+  completion: ChatCompletionResult,
+  maxOutputTokens: number,
+  failureReason: StructuredParseFailureReason,
+): boolean {
+  const reason = (completion.finishReason ?? "").toLowerCase();
+  if (reason === "length" || reason === "max_tokens") return true;
+  const outputTokens = completion.usage.outputTokens;
+  return (
+    failureReason === "invalid_json" &&
+    typeof outputTokens === "number" &&
+    outputTokens >= maxOutputTokens
+  );
 }
 
 function stripCodeFences(content: string): string {

@@ -9,8 +9,10 @@ import {
   elementExtractionPrompt,
 } from "@/prompts/references/element-extraction.prompt";
 import {
+  normalizeReferenceDiscoverySourceType,
   referenceDiscoveryOutputSchema,
   referenceDiscoveryPrompt,
+  REFERENCE_DISCOVERY_SOURCE_TYPE_MAX,
 } from "@/prompts/references/reference-discovery.prompt";
 import {
   transformationOpportunityOutputSchema,
@@ -258,6 +260,85 @@ describe("Phase 4C prompt contracts", () => {
     expect(discoveryJson).not.toContain("sourceUrl");
     expect(discoveryJson).not.toContain("publication");
     expect(discoveryJson).not.toContain("author");
+    // The provider JSON schema tells the model the 1-60 character limit via
+    // the description (minLength/maxLength are forbidden in strict mode).
+    const discoverySchema = z.toJSONSchema(referenceDiscoveryPrompt.schema) as unknown as {
+      properties: { suggestions: { items: { properties: { sourceType: Record<string, unknown> } } } };
+    };
+    const sourceTypeSchema = discoverySchema.properties.suggestions.items.properties.sourceType;
+    expect(sourceTypeSchema.type).toBe("string");
+    expect(String(sourceTypeSchema.description)).toMatch(/60/);
+    expect(sourceTypeSchema).not.toHaveProperty("minLength");
+    expect(sourceTypeSchema).not.toHaveProperty("maxLength");
+  });
+
+  it("normalizeReferenceDiscoverySourceType handles boundaries, unicode and whitespace", () => {
+    // Under the limit: collapses whitespace and trims only.
+    expect(normalizeReferenceDiscoverySourceType("  academic   study  ")).toBe("academic study");
+    // Exactly the limit (60 code points) is unchanged.
+    const exact = "a".repeat(REFERENCE_DISCOVERY_SOURCE_TYPE_MAX);
+    expect(normalizeReferenceDiscoverySourceType(exact)).toBe(exact);
+    // One over the limit: hard cut at 60 code points (no space to cut on).
+    const over = "b".repeat(REFERENCE_DISCOVERY_SOURCE_TYPE_MAX + 1);
+    expect(normalizeReferenceDiscoverySourceType(over)).toBe("b".repeat(REFERENCE_DISCOVERY_SOURCE_TYPE_MAX));
+    // Prefers a word-boundary cut and strips trailing punctuation / dangling "and".
+    const sentence = "Peer-reviewed academic journal articles and systematic reviews on flexible photovoltaics";
+    const normalized = normalizeReferenceDiscoverySourceType(sentence);
+    expect(Array.from(normalized).length).toBeLessThanOrEqual(REFERENCE_DISCOVERY_SOURCE_TYPE_MAX);
+    expect(normalized.endsWith("and")).toBe(false);
+    expect(normalized.endsWith(" ")).toBe(false);
+    expect(normalized).not.toMatch(/[,;:.\-/(]$/);
+    // Unicode: limits by code points (like Postgres char_length), never splits a surrogate pair.
+    const emoji = "📚".repeat(31); // 31 code points, 62 UTF-16 units
+    expect(Array.from(normalizeReferenceDiscoverySourceType(emoji)).length).toBe(31);
+    const mixed = "📚" + "x".repeat(70);
+    const cut = normalizeReferenceDiscoverySourceType(mixed);
+    expect(Array.from(cut).length).toBeLessThanOrEqual(REFERENCE_DISCOVERY_SOURCE_TYPE_MAX);
+    expect(cut).not.toMatch(/\uD83D$/);
+    // Blank stays blank so validation rejects it.
+    expect(normalizeReferenceDiscoverySourceType("   \n\t ")).toBe("");
+    // Idempotent.
+    expect(normalizeReferenceDiscoverySourceType(normalized)).toBe(normalized);
+  });
+
+  it("normalizes an over-long sourceType during provider-schema parse instead of rejecting it", () => {
+    const label = "Peer-reviewed academic journal articles and systematic literature reviews on flexible photovoltaics";
+    expect(label.length).toBeGreaterThan(60);
+    const parsed = referenceDiscoveryPrompt.schema.safeParse({
+      searchKeywords: ["flexible solar"],
+      suggestions: [
+        {
+          title: "Peer-reviewed studies",
+          sourceType: label,
+          relevanceExplanation: "Could describe materials.",
+          searchKeywords: ["flexible photovoltaic"],
+          whatToLookFor: "Efficiency and durability figures.",
+          verificationSteps: ["Check the journal exists"],
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    const sourceType = parsed.data.suggestions[0]!.sourceType;
+    expect(sourceType.length).toBeGreaterThanOrEqual(1);
+    expect(sourceType.length).toBeLessThanOrEqual(60);
+    expect(sourceType).toContain("Peer-reviewed academic journal");
+    // Blank labels are still rejected (the DB requires 1..60 chars).
+    expect(
+      referenceDiscoveryPrompt.schema.safeParse({
+        searchKeywords: [],
+        suggestions: [
+          {
+            title: "x",
+            sourceType: "   ",
+            relevanceExplanation: "r",
+            searchKeywords: [],
+            whatToLookFor: "w",
+            verificationSteps: [],
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -285,7 +366,7 @@ describe("reference intelligence service (mocked)", () => {
       ideaId: null,
       createdBy: "user-1",
       promptId: "references.discovery",
-      promptVersion: "1.0.0",
+      promptVersion: "1.1.0",
       modelId: "vendor/model-a",
       requestGroupId: "group-1",
       corrected: false,
@@ -479,7 +560,7 @@ describe("reference intelligence service (mocked)", () => {
         projectId: "project-1",
         ideaId: null,
         promptId: "references.discovery",
-        promptVersion: "1.0.0",
+        promptVersion: "1.1.0",
         corrected: false,
       }),
     );
@@ -531,17 +612,67 @@ describe("reference intelligence service (mocked)", () => {
     });
   });
 
-  it("rejects an over-long sourceType during bounded validation", async () => {
+  it("normalizes all five over-long sourceType labels (production 2027-01-02 regression) so every persisted value satisfies the DB 1-60 limit", async () => {
+    const { discoverReferences } = await import("@/services/reference-intelligence.service");
+    // Reproduces the production failure where DeepSeek returned five
+    // sourceType labels exceeding 60 characters and bounded validation threw
+    // AI_INVALID_OUTPUT. Each label is now deterministically shortened to a
+    // meaningful label <= 60 chars before validation and persistence.
+    const overLong = [
+      "Peer-reviewed academic journal articles and systematic literature reviews on flexible photovoltaic materials",
+      "Government and intergovernmental standards documents, technical regulations and certification frameworks",
+      "Independent industry and market research reports covering wearable energy harvesting and portable power",
+      "Institutional heritage inventories, museum collection catalogues and ethnographic documentation records",
+      "Manufacturer product datasheets, safety certificates and publicly available technical specification sheets",
+    ];
+    for (const label of overLong) expect(label.length).toBeGreaterThan(60);
+    generateStructured.mockResolvedValue(
+      aiResult({
+        searchKeywords: ["flexible photovoltaic"],
+        suggestions: overLong.map((sourceType, index) => ({
+          ...validDiscoveryOutput.suggestions[0],
+          title: `Lead ${index + 1}`,
+          sourceType,
+        })),
+      }),
+    );
+    persistReferenceSuggestions.mockResolvedValue({
+      runId: "disc-1",
+      suggestionIds: ["sug-1", "sug-2", "sug-3", "sug-4", "sug-5"],
+    });
+
+    const result = await discoverReferences(supabase, user, "project-1", {
+      idempotencyKey: key,
+      count: 5,
+    });
+
+    const persistedArg = persistReferenceSuggestions.mock.calls[0]![1] as {
+      suggestions: Array<{ sourceType: string }>;
+      output: { suggestions: Array<{ sourceType: string }> };
+    };
+    expect(persistedArg.suggestions).toHaveLength(5);
+    for (const suggestion of persistedArg.suggestions) {
+      expect(suggestion.sourceType.length).toBeGreaterThanOrEqual(1);
+      expect(suggestion.sourceType.length).toBeLessThanOrEqual(60);
+      expect(suggestion.sourceType).toBe(suggestion.sourceType.trim());
+    }
+    for (const suggestion of persistedArg.output.suggestions) {
+      expect(suggestion.sourceType.length).toBeGreaterThanOrEqual(1);
+      expect(suggestion.sourceType.length).toBeLessThanOrEqual(60);
+    }
+    // The leading meaning is preserved, not replaced by a generic label.
+    expect(persistedArg.suggestions[0]!.sourceType).toContain("Peer-reviewed academic journal");
+    expect(persistedArg.suggestions[1]!.sourceType).toContain("Government");
+    expect(persistedArg.suggestions[4]!.sourceType).toContain("Manufacturer product datasheets");
+    expect(result.runId).toBe("disc-1");
+  });
+
+  it("still rejects a blank sourceType after normalization", async () => {
     const { discoverReferences } = await import("@/services/reference-intelligence.service");
     generateStructured.mockResolvedValue(
       aiResult({
         searchKeywords: ["k"],
-        suggestions: [
-          {
-            ...validDiscoveryOutput.suggestions[0],
-            sourceType: "x".repeat(61),
-          },
-        ],
+        suggestions: [{ ...validDiscoveryOutput.suggestions[0], sourceType: "   " }],
       }),
     );
     await expect(

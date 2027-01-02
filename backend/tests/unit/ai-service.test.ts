@@ -373,6 +373,116 @@ describe("AI request service (mocked provider)", () => {
     expect(finalizedRows.map((r) => r.request_status)).toEqual(["invalid_output", "invalid_output"]);
   });
 
+  it("records an invalid-JSON first attempt as schema_validation and lets the single correction succeed (production 2027-01-02 regression)", async () => {
+    const { generateStructured } = await import("@/services/ai.service");
+    // Observed production failure: the first response was not valid JSON
+    // (truncated mid-object). The one controlled correction retry returns a
+    // complete JSON object and must succeed.
+    createChatCompletion
+      .mockResolvedValueOnce(completion('{"answer":"cut off mid strea'))
+      .mockResolvedValueOnce(completion('{"answer":"recovered","count":2}'));
+    const result = await generateStructured(fakeSupabase(), {
+      task: "idea_analysis",
+      prompt: testPrompt,
+      userContent: "idea",
+      actor: { userId: "user-1", projectId: null },
+    });
+    expect(result.data).toEqual({ answer: "recovered", count: 2 });
+    expect(result.corrected).toBe(true);
+    expect(createChatCompletion).toHaveBeenCalledTimes(2);
+    expect(finalizedRows.map((r) => r.request_status)).toEqual(["invalid_output", "success"]);
+    expect(finalizedRows[0]!.error_code).toBe("schema_validation");
+    // The correction message quotes only the safe parse error, never raw output.
+    const secondMessages = createChatCompletion.mock.calls[1]![0].messages as Array<{
+      role: string;
+      content: string;
+    }>;
+    expect(secondMessages[secondMessages.length - 1]!.content).toContain("Response was not valid JSON");
+  });
+
+  it("skips the correction retry when the first response was truncated at the output-token limit", async () => {
+    const { generateStructured } = await import("@/services/ai.service");
+    process.env.AI_MAX_OUTPUT_TOKENS_BALANCED = "2048";
+    resetServerEnvCache();
+    const truncatedAttempt = attempt({
+      usage: { inputTokens: 900, outputTokens: 2048, totalTokens: 2948 },
+      finishReason: "length",
+    });
+    createChatCompletion.mockResolvedValueOnce({
+      ...completion('{"answer":"cut off', [truncatedAttempt]),
+      usage: { inputTokens: 900, outputTokens: 2048, totalTokens: 2948 },
+      finishReason: "length",
+    });
+    await expect(
+      generateStructured(fakeSupabase(), {
+        task: "idea_analysis",
+        prompt: testPrompt,
+        userContent: "idea",
+        actor: { userId: "user-1", projectId: null },
+      }),
+    ).rejects.toMatchObject({ code: "AI_INVALID_OUTPUT" });
+    // No second paid call: re-sending the same schema at the same cap cannot
+    // repair a length-truncated response.
+    expect(createChatCompletion).toHaveBeenCalledTimes(1);
+    expect(finalizedRows).toHaveLength(1);
+    expect(finalizedRows[0]!.request_status).toBe("invalid_output");
+    expect(finalizedRows[0]!.error_code).toBe("output_truncated");
+  });
+
+  it("treats an invalid-JSON response that consumed the whole output budget as truncated (gateway omits finish_reason)", async () => {
+    const { generateStructured } = await import("@/services/ai.service");
+    process.env.AI_MAX_OUTPUT_TOKENS_BALANCED = "2048";
+    resetServerEnvCache();
+    const exhaustedAttempt = attempt({
+      usage: { inputTokens: 900, outputTokens: 2048, totalTokens: 2948 },
+      finishReason: "stop",
+    });
+    createChatCompletion.mockResolvedValueOnce({
+      ...completion('{"answer":"cut off', [exhaustedAttempt]),
+      usage: { inputTokens: 900, outputTokens: 2048, totalTokens: 2948 },
+      finishReason: "stop",
+    });
+    await expect(
+      generateStructured(fakeSupabase(), {
+        task: "idea_analysis",
+        prompt: testPrompt,
+        userContent: "idea",
+        actor: { userId: "user-1", projectId: null },
+      }),
+    ).rejects.toMatchObject({ code: "AI_INVALID_OUTPUT" });
+    expect(createChatCompletion).toHaveBeenCalledTimes(1);
+    expect(finalizedRows[0]!.error_code).toBe("output_truncated");
+  });
+
+  it("logs only safe diagnostics on invalid output and never raw model output or secrets", async () => {
+    const { generateStructured } = await import("@/services/ai.service");
+    const sensitive = "RAW-MODEL-OUTPUT-SENSITIVE-1234567890";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      createChatCompletion
+        .mockResolvedValueOnce(completion(`prefix ${sensitive} not json`))
+        .mockResolvedValueOnce(completion(`{"answer":"${sensitive}"`));
+      await expect(
+        generateStructured(fakeSupabase(), {
+          task: "idea_analysis",
+          prompt: testPrompt,
+          userContent: "idea",
+          actor: { userId: "user-1", projectId: null },
+        }),
+      ).rejects.toMatchObject({ code: "AI_INVALID_OUTPUT" });
+      const logged = warnSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toContain("AI structured output failed validation after correction");
+      expect(logged).toContain("finishReason");
+      expect(logged).toContain("outputUsed");
+      expect(logged).toContain("outputBudget");
+      expect(logged).toContain('"failureReason":"invalid_json"');
+      expect(logged).not.toContain(sensitive);
+      expect(logged).not.toContain("RAW-MODEL-OUTPUT");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it("strips markdown code fences around JSON before validation", async () => {
     const { generateStructured } = await import("@/services/ai.service");
     createChatCompletion.mockResolvedValue(completion('```json\n{"answer":"ok","count":3}\n```'));

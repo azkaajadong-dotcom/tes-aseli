@@ -62,7 +62,7 @@ the backend's Supabase directly).
 | `AI_QUOTA_CONCURRENT` | `server.ts` | Optional | No | Default 2. |
 | `AI_MAX_INPUT_CHARS` | `server.ts` | Optional | No | Default 60000. |
 | `AI_MAX_OUTPUT_TOKENS_FAST` | `server.ts` | Optional | No | Default 512. |
-| `AI_MAX_OUTPUT_TOKENS_BALANCED` | `server.ts` | Optional | No | Default 2048. |
+| `AI_MAX_OUTPUT_TOKENS_BALANCED` | `server.ts` | Optional | No | Default 4096. |
 | `AI_MAX_OUTPUT_TOKENS_REASONING` | `server.ts` | Optional | No | Default 4096. |
 | `AI_CONTEXT_MAX_CHARS` | `server.ts` | Optional | No | Default 20000. |
 | `HTTP_RATE_LIMIT_AUTH_ACCOUNT_MAX` | `server.ts` | Optional | No | Default 10. |

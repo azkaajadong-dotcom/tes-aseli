@@ -77,7 +77,20 @@ with the prompt's Zod schema. On invalid output it makes **at most one**
 controlled correction attempt (temperature 0, validation errors supplied); if
 that still fails it throws `AI_INVALID_OUTPUT` and logs
 `request_status = 'invalid_output'` — invalid output is never turned into
-fabricated data.
+fabricated data. A response cut off by the output-token cap (`finish_reason`
+`length`, or invalid JSON that consumed the whole output budget) is recorded
+as `error_code = output_truncated` and **skips** the correction retry, since
+re-sending the same schema at the same cap cannot repair it. Failure logs
+carry only safe diagnostics (`finishReason`, `outputUsed`, `outputBudget`,
+`responseMode`, `failureReason`, validation summary) — never raw model output,
+prompt text, API keys or secrets.
+
+Prompt fields that must satisfy a database length limit while the provider
+JSON schema stays strict-mode safe (no `minLength`/`maxLength`) use
+`z.string().overwrite(normalize).describe(limit).refine(...)`: `.describe()`
+tells the model the limit (emitted as `description`), and `.overwrite()`
+deterministically normalizes the value before validation. The discovery
+prompt's `sourceType` (1–60 chars) is the reference example.
 
 ## Token & cost accounting
 
@@ -318,7 +331,7 @@ Set `KARSAVENA_LIVE_AI=1` to make missing credentials a hard failure.
   excerpt against the supplied text after whitespace/case normalization and
   removes (and counts in `rejectedCount`) any element whose quote is not
   grounded. Persisted elements are `origin = ai_suggestion`.
-- `references.discovery` **v1.0.0**: proposes research leads (kind of source,
+- `references.discovery` **v1.1.0**: proposes research leads (kind of source,
   search keywords, what to look for, verification steps) only. The output
   schema has no URL, author or publication fields — the model cannot fabricate
   a concrete source identity. Leads are stored in `reference_suggestions`, not
