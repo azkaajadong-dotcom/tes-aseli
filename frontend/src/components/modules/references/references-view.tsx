@@ -38,6 +38,7 @@ import { useAppStore } from "@/lib/store/store";
 import { earlierRunCount } from "@/lib/references/discovery-state";
 import type { Reference, ReferenceCategory, ReferenceLicense, ReferenceSource } from "@/lib/store/types";
 import { cn } from "@/lib/utils";
+
 import { ReferenceFormSheet } from "./reference-form-sheet";
 import { ReferencePreview } from "./reference-preview";
 
@@ -71,7 +72,17 @@ function DiscoverPanel({ projectId, onKept }: { projectId: string; onKept: (id: 
   // run just requested). Historical suggestions stay stored on the server but
   // are never mixed into this list.
   const view = useAppStore((s) => s.discoveryViews[projectId] ?? null);
-  const [query, setQuery] = useState("");
+  const [queryDraft, setQueryDraft] = useState<{
+    projectId: string;
+    runId: string | null;
+    value: string;
+  } | null>(null);
+
+  const currentRunId = view?.runId ?? null;
+  const query =
+    queryDraft?.projectId === projectId && queryDraft.runId === currentRunId
+      ? queryDraft.value
+      : view?.query ?? "";
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
@@ -131,7 +142,7 @@ function DiscoverPanel({ projectId, onKept }: { projectId: string; onKept: (id: 
         <input
           id="discover-query"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => setQueryDraft({ projectId, runId: currentRunId, value: e.target.value })}
           placeholder={t("placeholder")}
           className="h-10 min-w-0 flex-1 rounded-sm border border-border-control bg-surface px-3 text-base text-fg placeholder:text-fg-secondary focus-visible:outline-2 focus-visible:outline-ring md:text-body"
         />
@@ -147,7 +158,7 @@ function DiscoverPanel({ projectId, onKept }: { projectId: string; onKept: (id: 
             type="button"
             disabled={!canManage || busy}
             onClick={() => {
-              setQuery(h.query);
+              setQueryDraft({ projectId, runId: currentRunId, value: h.query });
               void run(h.query);
             }}
             className="rounded-full border border-border-strong bg-surface px-2.5 py-1 text-caption font-medium text-fg-secondary hover:border-border-control hover:text-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-3"
