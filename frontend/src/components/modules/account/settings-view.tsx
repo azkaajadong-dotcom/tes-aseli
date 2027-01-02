@@ -23,6 +23,7 @@ import { ThemeSelect } from "@/components/ui/theme-select";
 import { toast } from "@/components/ui/toast";
 import { useCurrentUser, usePreferences, useProjects, useSession } from "@/lib/store/hooks";
 import { PREFERENCES_STORAGE_KEY, useAppStore } from "@/lib/store/store";
+import { DeleteAccountCard } from "./delete-account-card";
 import type { AgeGroup, Preferences } from "@/lib/store/types";
 import { downloadTextFile, formatDate } from "@/lib/utils";
 
@@ -42,24 +43,39 @@ function AccountForm() {
   const t = useTranslations("App.Account.settings");
   const user = useCurrentUser();
   const updateDisplayName = useAppStore((s) => s.updateDisplayName);
-  const updateLocalProfile = useAppStore((s) => s.updateLocalProfile);
+  const setAgeGroup = useAppStore((s) => s.setAgeGroup);
   const [saving, setSaving] = useState(false);
   const schema = useMemo(() => makeAccountSchema({ nameMin: t("errors.nameMin"), emailInvalid: t("errors.emailInvalid") }), [t]);
+  const recordedAge = user?.ageGroup ?? null;
   const form = useForm<AccountValues>({
     resolver: zodResolver(schema),
     mode: "onTouched",
-    values: { name: user?.name ?? "", email: user?.email ?? "", ageGroup: user?.ageGroup ?? "18-plus" },
+    values: { name: user?.name ?? "", email: user?.email ?? "", ageGroup: recordedAge ?? "18-plus" },
   });
   const age = form.watch("ageGroup");
   const minor = age !== "18-plus";
   const onSubmit = form.handleSubmit((v) => {
     if (saving) return;
     setSaving(true);
-    // Only the display name is stored on the server. Email belongs to the account
-    // (changed through Supabase Auth) and the age group stays on this device.
+    // The display name is stored on the server. The age group can only be
+    // recorded ONCE (accounts created before age was persisted): once recorded
+    // it is read-only and the server refuses any change, so a minor cannot
+    // self-promote to "18-plus".
+    const ageToRecord = recordedAge === null ? (v.ageGroup as AgeGroup) : null;
     void updateDisplayName(v.name)
-      .then(() => {
-        updateLocalProfile({ ageGroup: v.ageGroup as AgeGroup, ...(v.ageGroup !== "18-plus" ? { discoverable: false } : {}) });
+      .then(async () => {
+        // Recording the age group is separate: if the server cannot store it
+        // yet (e.g. the age columns are not available), the name change still
+        // succeeded and is reported as such, with a clear warning.
+        if (ageToRecord) {
+          try {
+            await setAgeGroup(ageToRecord);
+          } catch (ageError: unknown) {
+            toast.warning(t("form.ageNotSaved"), {
+              description: ageError instanceof Error ? ageError.message : String(ageError),
+            });
+          }
+        }
         toast.success(t("form.saved"));
       })
       .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)))
@@ -75,21 +91,29 @@ function AccountForm() {
           <Input {...form.register("email")} type="email" autoComplete="off" readOnly aria-readonly />
         </Field>
       </div>
-      <Controller control={form.control} name="ageGroup" render={({ field }) => (
-        <Field label={t("form.ageGroup")} required description={t("form.ageGroupDescription")}>
-          <SimpleSelect
-            value={field.value}
-            onValueChange={field.onChange}
-            aria-label={t("form.ageGroup")}
-            options={[
-              { value: "under-13", label: t("age.under13") },
-              { value: "13-17", label: t("age.age13to17") },
-              { value: "18-plus", label: t("age.age18plus") },
-            ]}
-            className="sm:max-w-72"
-          />
+      {recordedAge === null ? (
+        <Controller control={form.control} name="ageGroup" render={({ field }) => (
+          <Field label={t("form.ageGroup")} required description={t("form.ageGroupDescription")}>
+            <SimpleSelect
+              value={field.value}
+              onValueChange={field.onChange}
+              aria-label={t("form.ageGroup")}
+              options={[
+                { value: "under-13", label: t("age.under13") },
+                { value: "13-17", label: t("age.age13to17") },
+                { value: "18-plus", label: t("age.age18plus") },
+              ]}
+              className="sm:max-w-72"
+            />
+          </Field>
+        )} />
+      ) : (
+        <Field label={t("form.ageGroup")} description={t("form.ageGroupRecordedDescription")}>
+          <p className="text-body text-fg" data-testid="age-group-recorded">
+            {t(`age.${recordedAge === "under-13" ? "under13" : recordedAge === "13-17" ? "age13to17" : "age18plus"}`)}
+          </p>
         </Field>
-      )} />
+      )}
       {minor ? (
         <Alert tone="info" icon={ShieldCheck} title={t("youth.title")}>
           {t("youth.body")}
@@ -110,7 +134,6 @@ export function SettingsView() {
   const projects = useProjects({ includeArchived: true });
   const prefs = usePreferences();
   const setPreference = useAppStore((s) => s.setPreference);
-  const setNotificationPreference = useAppStore((s) => s.setNotificationPreference);
   const clearLocalData = useAppStore((s) => s.clearLocalData);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
@@ -192,6 +215,9 @@ export function SettingsView() {
               <Button variant="secondary" onClick={() => setConfirmSignOut(true)}>{t("account.signOut")}</Button>
             </div>
           </Card>
+          <Card padding="lg" className="space-y-3">
+            <DeleteAccountCard />
+          </Card>
         </TabsContent>
 
         <TabsContent value="ai" className="pt-6">
@@ -235,9 +261,14 @@ export function SettingsView() {
               <h2 className="text-h4 text-fg">{t("notifications.title")}</h2>
               <p className="mt-1 text-small text-fg-secondary">{t("notifications.description")}</p>
             </div>
+            <div className="py-4">
+              <Alert tone="info" title={t("notifications.unavailableTitle")}>
+                {t("notifications.unavailableBody")}
+              </Alert>
+            </div>
             {notifRows.map((r) => (
               <div key={r.key} className="py-4">
-                <SwitchField label={r.label} description={r.description} checked={prefs.notifications[r.key]} onCheckedChange={(v) => { setNotificationPreference(r.key, v); toast.success(t("notifications.saved")); }} />
+                <SwitchField label={r.label} description={r.description} checked={prefs.notifications[r.key]} disabled onCheckedChange={() => undefined} />
               </div>
             ))}
           </Card>
@@ -294,7 +325,27 @@ export function SettingsView() {
         title={t("confirmDelete.title")}
         description={t("confirmDelete.description")}
         confirmLabel={t("confirmDelete.confirm")}
-        onConfirm={() => { clearLocalData(); toast.success(t("confirmDelete.deletedToast")); router.push("/"); }}
+        onConfirm={() => {
+          // "Clear device data" signs out first (revokes the session and clears
+          // the auth cookies), then removes every device-local key the app
+          // writes (preferences, board layout, theme) and resets in-memory state.
+          void useAppStore
+            .getState()
+            .signOut()
+            .catch(() => undefined)
+            .then(() => {
+              clearLocalData();
+              try {
+                window.localStorage.removeItem(PREFERENCES_STORAGE_KEY);
+                window.localStorage.removeItem("karsavena:board-layout");
+                window.localStorage.removeItem("karsavena-theme");
+              } catch {
+                /* storage unavailable */
+              }
+              toast.success(t("confirmDelete.deletedToast"));
+              router.push("/");
+            });
+        }}
       />
     </PageContainer>
   );

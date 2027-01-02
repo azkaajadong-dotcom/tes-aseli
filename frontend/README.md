@@ -22,9 +22,9 @@ npm run dev          # http://localhost:3000
 
 Use **Sign up** / **Sign in** on the landing page — accounts and projects are
 stored in the backend (Supabase Auth + Postgres). Only non-sensitive UI
-preferences (theme, sidebar, board layout) are kept in the browser. The dev
-helper `/dev/seed` signs in a dedicated test account and creates a starter
-project; it is not linked from the product UI.
+preferences (theme, sidebar, board layout) are kept in the browser. There is no
+dev/seed route in the production build: E2E tests create their own throwaway
+accounts through the public API (see `e2e/helpers.ts`).
 
 ```bash
 npm run build        # production build (42 routes)

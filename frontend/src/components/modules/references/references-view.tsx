@@ -35,6 +35,7 @@ import { useMetaText } from "@/i18n/meta";
 import { useIsWide } from "@/lib/hooks/use-client-values";
 import { useCan, useSession, useUsers } from "@/lib/store/hooks";
 import { useAppStore } from "@/lib/store/store";
+import { earlierRunCount } from "@/lib/references/discovery-state";
 import type { Reference, ReferenceCategory, ReferenceLicense, ReferenceSource } from "@/lib/store/types";
 import { cn } from "@/lib/utils";
 import { ReferenceFormSheet } from "./reference-form-sheet";
@@ -65,14 +66,19 @@ function DiscoverPanel({ projectId, onKept }: { projectId: string; onKept: (id: 
   const discoverReferences = useAppStore((s) => s.discoverReferences);
   const details = useAppStore((s) => s.details[projectId]);
   const loadProject = useAppStore((s) => s.loadProject);
+  const discoveryRuns = details?.discoveryRuns ?? [];
+  // Only the leads of ONE discovery run are rendered (the latest run, or the
+  // run just requested). Historical suggestions stay stored on the server but
+  // are never mixed into this list.
+  const view = useAppStore((s) => s.discoveryViews[projectId] ?? null);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
-  const [ranFor, setRanFor] = useState("");
 
-  // Leads stored by the backend (immutable records, never references).
-  const leads = details?.referenceSuggestions ?? [];
+  const leads = view?.suggestions ?? [];
+  const headingQuery = view?.query || t("fallbackQuery");
+  const olderRuns = earlierRunCount(discoveryRuns, view?.runId ?? null);
 
   const run = async (q: string) => {
     if (busy || !canManage) return;
@@ -86,7 +92,6 @@ function DiscoverPanel({ projectId, onKept }: { projectId: string; onKept: (id: 
         instructions: q.trim() ? `Search direction: ${q.trim()}`.slice(0, 2000) : undefined,
         count: 5,
       });
-      setRanFor(q || t("fallbackQuery"));
     } catch (error) {
       setFailedMessage(error instanceof Error ? error.message : null);
       setFailed(true);
@@ -171,8 +176,11 @@ function DiscoverPanel({ projectId, onKept }: { projectId: string; onKept: (id: 
       {!busy && leads.length ? (
         <div className="mt-4 space-y-3">
           <p className="text-small font-semibold text-fg">
-            {t("resultsHeading", { count: leads.length, query: ranFor || t("fallbackQuery") })}
+            {t("resultsHeading", { count: leads.length, query: headingQuery })}
           </p>
+          {olderRuns > 0 ? (
+            <p className="text-caption text-fg-secondary">{t("historyNote", { count: olderRuns })}</p>
+          ) : null}
           <ul className="grid gap-3 md:grid-cols-2">
             {leads.map((s) => (
               <li key={s.id}>
@@ -202,7 +210,10 @@ function DiscoverPanel({ projectId, onKept }: { projectId: string; onKept: (id: 
           </Button>
         </div>
       ) : null}
-      {!busy && !leads.length && !failed ? (
+      {!busy && !failed && view && !leads.length ? (
+        <p className="mt-3 text-small text-fg-secondary" role="status">{t("emptyRun")}</p>
+      ) : null}
+      {!busy && !failed && !view ? (
         <p className="mt-3 text-small text-fg-secondary">{t("description")}</p>
       ) : null}
     </section>

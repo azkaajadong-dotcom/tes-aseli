@@ -33,7 +33,6 @@ import {
   evidenceApi,
   ideasApi,
   elementsApi,
-  lineageApi,
   projectsApi,
   referencesApi,
 } from "@/lib/api/endpoints";
@@ -54,6 +53,12 @@ import {
   toOrigin,
 } from "@/lib/api/adapters";
 import { currentUserFromMe, fetchProjectAggregate, type ProjectDetails } from "@/lib/api/services";
+import {
+  discoveryViewFromResponse,
+  queryFromInstructions,
+  reconcileDiscoveryView,
+  type DiscoveryView,
+} from "@/lib/references/discovery-state";
 import { errorMessage } from "@/lib/api/client";
 import { createSampleCommunity, createSampleCommunityUsers } from "./seed";
 import type {
@@ -97,7 +102,6 @@ import type {
   UserProfile,
 } from "./types";
 import type { Capability } from "./permissions";
-import type { LineageEdge, LineageNode } from "./derive";
 
 /** Frontend evidence form input (translated to backend columns in the store). */
 export interface EvidenceInput {
@@ -129,7 +133,6 @@ export interface AppState {
   projects: Project[];
   details: Record<ID, ProjectDetails>;
   roles: Record<ID, Role>;
-  lineage: Record<ID, { nodes: LineageNode[]; edges: LineageEdge[]; truncated: boolean } | null>;
   contributors: Record<ID, ContributorSummaryDto[]>;
   activitySummaries: Record<ID, ActivitySummaryDto>;
   activeProjectId: ID | null;
@@ -137,6 +140,12 @@ export interface AppState {
   projectError: string | null;
   /** Last mutation error per project (cleared on next success). */
   lastError: string | null;
+  /**
+   * The ONE discovery run whose leads the Reference Discovery panel shows,
+   * per project. Always scoped to a single run (the latest, or the run just
+   * requested) — never the union of historical suggestions.
+   */
+  discoveryViews: Record<ID, DiscoveryView | null>;
 
   /* local UI state */
   preferences: Preferences;
@@ -150,11 +159,18 @@ export interface AppState {
   /* actions */
   bootstrap: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string, displayName?: string) => Promise<{ requiresEmailConfirmation: boolean; sessionEstablished: boolean }>;
+  signUp: (
+    email: string,
+    password: string,
+    displayName?: string,
+    age?: { ageGroup: "under-13" | "13-17" | "18-plus"; guardianConsent?: { guardianName: string; guardianEmail: string; consent: true } },
+  ) => Promise<{ requiresEmailConfirmation: boolean; sessionEstablished: boolean }>;
   signOut: () => Promise<void>;
   updateDisplayName: (displayName: string) => Promise<void>;
-  /** Update device-only profile fields (age group, guardian consent, bio, skills, interests, discoverable) — never sent to the server. */
-  updateLocalProfile: (patch: Partial<Pick<UserProfile, "ageGroup" | "guardianConsent" | "bio" | "location" | "skills" | "interests" | "discoverable">>) => void;
+  /** Update device-only profile fields (bio, skills, interests, discoverable) — never sent to the server. */
+  updateLocalProfile: (patch: Partial<Pick<UserProfile, "bio" | "location" | "skills" | "interests" | "discoverable">>) => void;
+  /** Record the one-time age declaration on the server (accounts without one). */
+  setAgeGroup: (ageGroup: "under-13" | "13-17" | "18-plus") => Promise<void>;
 
   loadProjects: () => Promise<void>;
   loadProject: (projectId: ID) => Promise<void>;
@@ -182,7 +198,6 @@ export interface AppState {
   updateElement: (projectId: ID, elementId: ID, patch: { name?: string; kind?: Parameters<typeof elementTypeFromKind>[0]; description?: string }) => Promise<void>;
   reviewElement: (projectId: ID, elementId: ID, decision: "approved" | "rejected", rationale: string) => Promise<void>;
   removeElement: (projectId: ID, elementId: ID) => Promise<void>;
-  proposeElementTransformation: (projectId: ID, elementId: ID, body: { ideaId?: string; instructions?: string }) => Promise<void>;
 
   /* studio */
   addConcept: (projectId: ID, input: { title: string; summary: string; differences?: string; benefits?: string; limitations?: string; nextSteps?: string; parentConceptId?: ID | null; status?: "draft" | "active" }) => Promise<ID>;
@@ -191,19 +206,12 @@ export interface AppState {
   branchConcept: (projectId: ID, conceptId: ID, branch: string) => Promise<ID>;
   generateConcepts: (projectId: ID, body: { instructions?: string; count?: number; elementIds?: string[]; dnaAnalysisId?: string; problemAnalysisId?: string }) => Promise<{ runId: string; conceptIds: ID[] }>;
   recordDecision: (projectId: ID, input: { title: string; rationale: string; outcome: DecisionOutcome; subject: EntityRef }) => Promise<{ id: ID }>;
-  selectConcept: (projectId: ID, conceptId: ID, reason: string) => Promise<{ id: ID }>;
 
   /* evaluation, evidence, assumptions */
   addEvaluation: (projectId: ID, input: { conceptId?: ID; category: EvaluationCategory; assessment?: string; notes: string; basis: EvidenceBasis | "reasoning"; classification?: "user_provided" | "assumption"; title?: string }) => Promise<ID>;
   addEvidence: (projectId: ID, input: EvidenceInput) => Promise<ID>;
   updateEvidence: (projectId: ID, evidenceId: ID, patch: Partial<EvidenceInput>) => Promise<void>;
-  decideEvidence: (projectId: ID, evidenceId: ID, decision: "verify" | "dispute" | "reset", note?: string) => Promise<void>;
   removeEvidence: (projectId: ID, evidenceId: ID) => Promise<void>;
-  addAssumption: (projectId: ID, input: { statement: string; conceptId?: ID }) => Promise<ID>;
-  validateAssumption: (projectId: ID, assumptionId: ID, status: AssumptionDto["status"], rationale?: string, evidenceId?: string | null) => Promise<void>;
-  removeAssumption: (projectId: ID, assumptionId: ID) => Promise<void>;
-  addCriterion: (projectId: ID, input: { name: string; description?: string; evaluationType?: EvaluationCriterionDto["evaluationType"] }) => Promise<ID>;
-  removeCriterion: (projectId: ID, criterionId: ID) => Promise<void>;
   suggestEvaluations: (projectId: ID, conceptId: ID, instructions?: string) => Promise<void>;
 
   /* blueprint */
@@ -214,12 +222,7 @@ export interface AppState {
   updateMemberRole: (projectId: ID, userId: ID, role: Exclude<ProjectRole, "owner">) => Promise<void>;
   removeMember: (projectId: ID, userId: ID) => Promise<void>;
   addComment: (projectId: ID, entity: EntityRef & { traceId?: string; label?: string }, body: string) => Promise<ID>;
-  updateComment: (projectId: ID, commentId: ID, body: string) => Promise<void>;
-  deleteComment: (projectId: ID, commentId: ID) => Promise<void>;
   askAssistant: (projectId: ID, question: string, ideaId?: string) => Promise<AssistantQueryDto>;
-
-  /* lineage */
-  loadLineage: (projectId: ID) => Promise<void>;
 
   /* local UI */
   setPreference: <K extends keyof Preferences>(key: K, value: Preferences[K]) => void;
@@ -284,13 +287,13 @@ const initialState = {
   projects: [] as Project[],
   details: {} as Record<ID, ProjectDetails>,
   roles: {} as Record<ID, Role>,
-  lineage: {} as AppState["lineage"],
   contributors: {} as Record<ID, ContributorSummaryDto[]>,
   activitySummaries: {} as Record<ID, ActivitySummaryDto>,
   activeProjectId: null as ID | null,
   loadingProjectId: null as ID | null,
   projectError: null as string | null,
   lastError: null as string | null,
+  discoveryViews: {} as Record<ID, DiscoveryView | null>,
   preferences: DEFAULT_PREFERENCES,
   viewAsRole: null as { projectId: ID; role: Role } | null,
   community: createSampleCommunity() as CommunityEntry[],
@@ -395,11 +398,28 @@ export const useAppStore = create<AppState>()(
       }
     },
 
-    signUp: async (email, password, displayName) => {
+    signUp: async (email, password, displayName, age) => {
       try {
-        const res = await authApi.register({ email, password, ...(displayName?.trim() ? { displayName: displayName.trim() } : {}) });
+        const res = await authApi.register({
+          email,
+          password,
+          ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
+          ...(age?.ageGroup ? { ageGroup: age.ageGroup } : {}),
+          ...(age?.guardianConsent ? { guardianConsent: age.guardianConsent } : {}),
+        });
+        // The session is only established immediately when the backend does
+        // not require email confirmation; otherwise the user must follow the
+        // emailed link (handled by /auth/confirm).
         if (res.data.sessionEstablished) {
-          await get().bootstrap();
+          const me = await authApi.me();
+          const user = currentUserFromMe(me.data);
+          set((s) => {
+            s.currentUser = user;
+            s.users[user.id] = user;
+            s.session = { userId: user.id, mode: "server", signedInAt: new Date().toISOString(), onboardingComplete: true };
+            s.bootstrapped = true;
+            s.lastError = null;
+          });
         }
         return {
           requiresEmailConfirmation: res.data.requiresEmailConfirmation,
@@ -443,9 +463,22 @@ export const useAppStore = create<AppState>()(
       set((s) => {
         if (!s.currentUser) return;
         Object.assign(s.currentUser, patch);
-        if (s.currentUser.ageGroup && s.currentUser.ageGroup !== "18-plus") s.currentUser.discoverable = false;
         s.users[s.currentUser.id] = s.currentUser;
       }),
+
+    setAgeGroup: async (ageGroup) => {
+      try {
+        const res = await authApi.updateProfile({ ageGroup });
+        set((s) => {
+          if (!s.currentUser) return;
+          s.currentUser.ageGroup = res.data.ageGroup ?? ageGroup;
+          if (s.currentUser.ageGroup !== "18-plus") s.currentUser.discoverable = false;
+          s.users[s.currentUser.id] = s.currentUser;
+        });
+      } catch (error) {
+        fail(set, error);
+      }
+    },
 
     /* ---------------- projects ---------------- */
 
@@ -486,6 +519,7 @@ export const useAppStore = create<AppState>()(
           if (index >= 0) s.projects[index] = aggregate.project;
           else s.projects.push(aggregate.project);
           s.details[projectId] = aggregate.details;
+          s.discoveryViews[projectId] = reconcileDiscoveryView(s.discoveryViews[projectId], aggregate.details);
           s.roles[projectId] = aggregate.details.role as Role;
           s.contributors[projectId] = aggregate.details.contributors;
           if (aggregate.details.activitySummary) s.activitySummaries[projectId] = aggregate.details.activitySummary;
@@ -514,6 +548,7 @@ export const useAppStore = create<AppState>()(
           if (index >= 0) s.projects[index] = aggregate.project;
           else s.projects.push(aggregate.project);
           s.details[projectId] = aggregate.details;
+          s.discoveryViews[projectId] = reconcileDiscoveryView(s.discoveryViews[projectId], aggregate.details);
           s.roles[projectId] = aggregate.details.role as Role;
           s.contributors[projectId] = aggregate.details.contributors;
           if (aggregate.details.activitySummary) s.activitySummaries[projectId] = aggregate.details.activitySummary;
@@ -697,7 +732,20 @@ export const useAppStore = create<AppState>()(
 
     discoverReferences: async (projectId, body) => {
       try {
-        await referencesApi.discover(projectId, body);
+        const res = await referencesApi.discover(projectId, body);
+        // The panel sends `instructions: "Search direction: <typed text>"`.
+        // Strip that prefix so the heading shows the typed text verbatim
+        // (fresh search == post-reload heading) and the helper re-adds the
+        // prefix exactly once when building the stored instruction.
+        const rawQuery = body.instructions
+          ? queryFromInstructions(body.instructions) ?? ""
+          : (body.searchKeywords ?? []).join(", ");
+        // Authoritative view for THIS request: only the leads returned for the
+        // new run (the backend already bounded them to the requested count).
+        const view = discoveryViewFromResponse(res.data, rawQuery);
+        set((s) => {
+          s.discoveryViews[projectId] = view;
+        });
         await get().refreshProject(projectId);
       } catch (error) {
         fail(set, error);
@@ -756,15 +804,6 @@ export const useAppStore = create<AppState>()(
     removeElement: async (projectId, elementId) => {
       try {
         await elementsApi.remove(elementId);
-        await get().refreshProject(projectId);
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
-    proposeElementTransformation: async (projectId, elementId, body) => {
-      try {
-        await elementsApi.proposeTransformation(elementId, body);
         await get().refreshProject(projectId);
       } catch (error) {
         fail(set, error);
@@ -881,18 +920,6 @@ export const useAppStore = create<AppState>()(
       }
     },
 
-    selectConcept: async (projectId, conceptId, reason) => {
-      try {
-        await conceptsApi.select(conceptId, reason.trim());
-        await get().refreshProject(projectId);
-        const decision = get()
-          .details[projectId]?.decisionDtos.find((d) => d.conceptId === conceptId && d.outcome === "selected");
-        return { id: decision?.id ?? conceptId };
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
     /* ---------------- evaluation, evidence, assumptions ---------------- */
 
     addEvaluation: async (projectId, input) => {
@@ -949,76 +976,9 @@ export const useAppStore = create<AppState>()(
       }
     },
 
-    decideEvidence: async (projectId, evidenceId, decision, note) => {
-      try {
-        await evidenceApi.decide(evidenceId, { decision, ...(note?.trim() ? { note: note.trim() } : {}) });
-        await get().refreshProject(projectId);
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
     removeEvidence: async (projectId, evidenceId) => {
       try {
         await evidenceApi.remove(evidenceId);
-        await get().refreshProject(projectId);
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
-    addAssumption: async (projectId, input) => {
-      try {
-        const res = await assumptionsApi.create(projectId, {
-          statement: input.statement.trim(),
-          ...(input.conceptId ? { conceptId: input.conceptId } : {}),
-        });
-        await get().refreshProject(projectId);
-        return res.data.id;
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
-    validateAssumption: async (projectId, assumptionId, status, rationale, evidenceId) => {
-      try {
-        await assumptionsApi.validate(assumptionId, {
-          status,
-          ...(rationale?.trim() ? { rationale: rationale.trim() } : {}),
-          ...(evidenceId !== undefined ? { evidenceId } : {}),
-        });
-        await get().refreshProject(projectId);
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
-    removeAssumption: async (projectId, assumptionId) => {
-      try {
-        await assumptionsApi.remove(assumptionId);
-        await get().refreshProject(projectId);
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
-    addCriterion: async (projectId, input) => {
-      try {
-        const res = await criteriaApi.create(projectId, {
-          name: input.name.trim(),
-          description: input.description?.trim() || null,
-          evaluationType: input.evaluationType ?? null,
-        });
-        await get().refreshProject(projectId);
-        return res.data.id;
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
-    removeCriterion: async (projectId, criterionId) => {
-      try {
-        await criteriaApi.remove(criterionId);
         await get().refreshProject(projectId);
       } catch (error) {
         fail(set, error);
@@ -1087,24 +1047,6 @@ export const useAppStore = create<AppState>()(
       }
     },
 
-    updateComment: async (projectId, commentId, body) => {
-      try {
-        await commentsApi.update(commentId, { body: body.trim() });
-        await get().refreshProject(projectId);
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
-    deleteComment: async (projectId, commentId) => {
-      try {
-        await commentsApi.remove(commentId);
-        await get().refreshProject(projectId);
-      } catch (error) {
-        fail(set, error);
-      }
-    },
-
     askAssistant: async (projectId, question, ideaId) => {
       try {
         const res = await assistantApi.ask(projectId, { question: question.trim(), ...(ideaId ? { ideaId } : {}) });
@@ -1112,44 +1054,6 @@ export const useAppStore = create<AppState>()(
         return res.data.query;
       } catch (error) {
         fail(set, error);
-      }
-    },
-
-    /* ---------------- lineage ---------------- */
-
-    loadLineage: async (projectId) => {
-      try {
-        const res = await lineageApi.graph(projectId, { limit: 500 });
-        const nodes: LineageNode[] = res.data.nodes.map((n) => ({
-          id: n.id,
-          kind: lineageKindOf(n.nodeType),
-          entityId: n.refId ?? n.id,
-          traceId: n.refId ?? undefined,
-          label: n.label,
-          subtitle: n.nodeType.toLowerCase().replace(/_/g, " "),
-          origin: n.origin === "ai_suggestion" ? "ai" : "human",
-          status: n.approvalStatus,
-          alternative: n.approvalStatus === "rejected",
-          createdAt: n.createdAt,
-          by: n.actorId ?? undefined,
-        }));
-        const edges: LineageEdge[] = res.data.edges.map((e) => ({
-          id: e.id,
-          source: e.sourceNodeId,
-          target: e.targetNodeId,
-          kind: lineageEdgeKindOf(e.edgeType),
-          label: e.label ?? e.edgeType.toLowerCase().replace(/_/g, " "),
-        }));
-        set((s) => {
-          s.lineage[projectId] = { nodes, edges, truncated: res.data.truncated };
-        });
-      } catch (error) {
-        if (!isAuthError(error)) {
-          set((s) => {
-            s.lineage[projectId] = { nodes: [], edges: [], truncated: false };
-            s.lastError = errorMessage(error);
-          });
-        }
       }
     },
 
@@ -1189,6 +1093,7 @@ export const useAppStore = create<AppState>()(
         s.boardLayout = {};
         s.community = createSampleCommunity();
         s.notifications = [];
+        s.discoveryViews = {};
         s.viewAsRole = null;
       }),
     markNotificationRead: (notificationId) =>
@@ -1349,50 +1254,5 @@ function evidenceBodyFromInput(input: EvidenceInput): { title: string; descripti
   };
 }
 
-function lineageKindOf(nodeType: string): import("./derive").LineageNodeKind {
-  switch (nodeType) {
-    case "REFERENCE":
-      return "source";
-    case "EXTRACTED_ELEMENT":
-      return "element";
-    case "TRANSFORMATION":
-      return "transformation";
-    case "CONCEPT":
-      return "concept";
-    case "DECISION":
-      return "decision";
-    case "EVIDENCE":
-      return "evidence";
-    case "OUTCOME":
-      return "outcome";
-    case "EVALUATION":
-      return "evaluation";
-    case "ANALYSIS":
-    case "RAW_IDEA":
-      return "analysis";
-    default:
-      return "source";
-  }
-}
-
-function lineageEdgeKindOf(edgeType: string): import("./derive").LineageEdgeKind {
-  switch (edgeType) {
-    case "EXTRACTED_FROM":
-      return "extracted-from";
-    case "TRANSFORMED_INTO":
-      return "input-to";
-    case "INSPIRED_BY":
-      return "branched-from";
-    case "SELECTED_AS":
-      return "decided";
-    case "VALIDATED_BY":
-      return "about";
-    case "CONTRIBUTED_TO":
-      return "contributed";
-    case "DERIVED_FROM":
-    default:
-      return "remixed-from";
-  }
-}
 
 export type { Capability, ProjectDetails, AnalysisReviewDto, AnyAnalysisRunDto, AssumptionDto, AssistantQueryDto, BlueprintDto, CommentDto, ConceptDto, ContributorSummaryDto, DecisionDto, EvaluationCriterionDto, EvaluationDto, EvidenceRecordDto, ExtractedElementDto, IdeaDto, ProjectMemberDto, ProjectRole, ReferenceDto, ReferenceSuggestionDto };

@@ -26,8 +26,12 @@ export type AgeGroup = "under-13" | "13-17" | "18-plus";
 
 export interface GuardianConsent {
   guardianName: string;
-  guardianEmail: string;
-  /** In this local preview no email is sent; consent is self-declared. */
+  /**
+   * The guardian's e-mail address is only used to validate the sign-up form;
+   * it is never stored (neither on the server nor in the profile).
+   */
+  guardianEmail?: string;
+  /** When the guardian's affirmative consent was recorded server-side. */
   confirmedAt: ISODate;
 }
 

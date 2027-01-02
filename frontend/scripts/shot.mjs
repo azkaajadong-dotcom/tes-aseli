@@ -5,9 +5,7 @@
  *
  *   node scripts/shot.mjs <path> [--theme light|dark] [--width 1440] [--height 900]
  *                         [--full] [--out .shots/name.png] [--base http://localhost:3000]
- *                         [--wait 600] [--seed]
- *
- * --seed  visits /dev/seed first so the sample workspace exists (local preview data).
+ *                         [--wait 600] [--sign-in as <email>:<password>]
  *
  * Prints JSON: { url, status, consoleErrors, pageErrors, horizontalOverflow, out }.
  * Requires the dev server (npm run dev) to be running.
@@ -60,9 +58,6 @@ page.on("pageerror", (err) => pageErrors.push(String(err).slice(0, 400)));
 
 let status = null;
 try {
-  if (flag("seed")) {
-    await page.goto(`${base}/dev/seed`, { waitUntil: "networkidle", timeout: 60000 });
-  }
   const res = await page.goto(`${base}${path}`, { waitUntil: "networkidle", timeout: 90000 });
   status = res?.status() ?? null;
   await page.waitForTimeout(wait);

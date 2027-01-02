@@ -6,12 +6,12 @@ import { useEffect, useMemo, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";
 import { Sparkles } from "lucide-react";
-import { AIProposal, DemoAINote } from "@/components/domain/ai-proposal";
+import { AIProposal } from "@/components/domain/ai-proposal";
+import { isSafeHttpUrl } from "@/lib/url";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox";
 import { Field, Fieldset } from "@/components/ui/field";
-import { FileUpload, type UploadedFile } from "@/components/ui/file-upload";
 import { Input } from "@/components/ui/input";
 import { SimpleSelect } from "@/components/ui/select";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -36,10 +36,12 @@ function makeSchema(messages: {
   domainMax: string;
   tagsMax: string;
 }) {
+  // Accept empty or a safe absolute http(s) URL (shared helper — rejects
+  // javascript:, data:, protocol-relative and malformed values).
   const urlSchema = z
     .string()
     .trim()
-    .refine((v) => v === "" || /^https?:\/\/[^\s]+\.[^\s]+$/i.test(v), messages.url);
+    .refine((v) => v === "" || isSafeHttpUrl(v), messages.url);
 
   return z.object({
     title: z.string().trim().min(3, messages.titleMin).max(120, messages.titleMax),
@@ -155,7 +157,6 @@ function ReferenceForm({
   const addReference = useAppStore((s) => s.addReference);
   const updateReference = useAppStore((s) => s.updateReference);
   const [saving, setSaving] = useState(false);
-  const [files, setFiles] = useState<UploadedFile[]>([]);
   const [suggestion, setSuggestion] = useState<{ category: ReferenceCategory; domain: string; tags: string[] } | null>(null);
   const [classifying, setClassifying] = useState(false);
   const [classifyFailed, setClassifyFailed] = useState(false);
@@ -288,7 +289,7 @@ function ReferenceForm({
                 {t("suggest")}
               </Button>
             </div>
-            <DemoAINote className="mt-1" />
+            <p className="mt-1 text-caption text-fg-secondary">{t("classifyLocalNote")}</p>
             {classifyFailed ? (
               <p className="mt-2 text-small text-danger" role="alert">
                 {t("classifyFailed")}
@@ -392,17 +393,6 @@ function ReferenceForm({
           <Textarea {...form.register("notes")} autoResize minRows={2} maxRows={5} placeholder={t("notesPlaceholder")} />
         </Field>
 
-        <Fieldset legend={t("attachmentsLegend")} optional description={t("attachmentsDesc")}>
-          <FileUpload
-            files={files}
-            onFilesChange={setFiles}
-            accept={[".png", ".jpg", ".jpeg", ".webp", ".pdf"]}
-            maxSizeMB={10}
-            maxFiles={5}
-            label={t("attachLabel")}
-            description={t("attachDesc")}
-          />
-        </Fieldset>
       </SheetBody>
       <SheetFooter>
         <Button variant="secondary" onClick={onDone}>

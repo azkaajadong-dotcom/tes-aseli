@@ -28,7 +28,6 @@ function makeSchema(messages: { nameMin: string; nameMax: string; summaryMax: st
     title: z.string().trim().min(2, messages.nameMin).max(80, messages.nameMax),
     summary: z.string().trim().max(240, messages.summaryMax),
     kind: z.enum(["individual", "team"]),
-    visibility: z.enum(["private", "team"]),
     tint: z.enum(["sky", "lavender", "mint", "peach", "pink"]),
     rawIdea: z.string().trim().max(1200),
     problem: z.string().trim().max(600),
@@ -64,7 +63,6 @@ export function CreateProjectView() {
       title: "",
       summary: "",
       kind: "individual",
-      visibility: "private",
       tint: "sky",
       rawIdea: "",
       problem: "",
@@ -76,7 +74,7 @@ export function CreateProjectView() {
   const v = form.watch();
 
   const next = async () => {
-    const fields: (keyof Values)[][] = [["title", "summary", "kind", "visibility", "tint"], ["rawIdea", "problem", "targetUsers", "expectedOutcome", "limitations"], []];
+    const fields: (keyof Values)[][] = [["title", "summary", "kind", "tint"], ["rawIdea", "problem", "targetUsers", "expectedOutcome", "limitations"], []];
     const ok = await form.trigger(fields[step]);
     if (ok) setStep((s) => Math.min(2, s + 1));
   };
@@ -135,20 +133,6 @@ export function CreateProjectView() {
                   </Fieldset>
                 )}
               />
-              {v.kind === "team" ? (
-                <Controller
-                  control={form.control}
-                  name="visibility"
-                  render={({ field }) => (
-                    <Fieldset legend={t("visibilityLegend")} required>
-                      <RadioCardGroup value={field.value} onValueChange={field.onChange} className="grid gap-2 sm:grid-cols-2">
-                        <RadioCard value="private" title={t("visibilityPrivate")} description={t("visibilityPrivateDescription")} />
-                        <RadioCard value="team" title={t("visibilityTeam")} description={t("visibilityTeamDescription")} />
-                      </RadioCardGroup>
-                    </Fieldset>
-                  )}
-                />
-              ) : null}
               <Controller
                 control={form.control}
                 name="tint"
@@ -213,7 +197,7 @@ export function CreateProjectView() {
                 {[
                   [t("reviewName"), v.title],
                   [t("reviewSummary"), v.summary || "—"],
-                  [t("reviewWorkingStyle"), v.kind === "team" ? t("reviewWorkingTeam", { visibility: t(`visibilityValue.${v.visibility}`) }) : t("reviewWorkingIndividual")],
+                  [t("reviewWorkingStyle"), v.kind === "team" ? t("reviewWorkingTeamSimple") : t("reviewWorkingIndividual")],
                   [t("reviewYourIdea"), v.rawIdea || t("reviewNotAdded")],
                   [t("reviewProblem"), v.problem || "—"],
                   [t("reviewUsers"), v.targetUsers || "—"],

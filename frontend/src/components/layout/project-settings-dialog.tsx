@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, Fieldset } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { RadioCard, RadioCardGroup } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { useAppStore } from "@/lib/store/store";
@@ -24,7 +23,6 @@ function makeSchema(messages: { nameMin: string; nameMax: string; summaryMax: st
     title: z.string().trim().min(2, messages.nameMin).max(80, messages.nameMax),
     summary: z.string().trim().max(240, messages.summaryMax),
     tint: z.enum(["sky", "lavender", "mint", "peach", "pink"]),
-    visibility: z.enum(["private", "team", "community"]),
   });
 }
 type Values = z.infer<ReturnType<typeof makeSchema>>;
@@ -40,14 +38,21 @@ export function ProjectSettingsDialog({ project, open, onOpenChange }: { project
   const form = useForm<Values>({
     resolver: zodResolver(schema),
     mode: "onTouched",
-    values: { title: project.title, summary: project.summary, tint: project.tint, visibility: project.visibility === "community" ? "community" : project.visibility },
+    values: { title: project.title, summary: project.summary, tint: project.tint },
   });
   const title = form.watch("title");
 
   const onSubmit = form.handleSubmit((values) => {
-    updateProject(project.id, values);
-    toast.success(t("saved"));
-    onOpenChange(false);
+    // Wait for the server before reporting success: a failed rename must not
+    // show "saved" (the old code toasted before the request finished).
+    void updateProject(project.id, values)
+      .then(() => {
+        toast.success(t("saved"));
+        onOpenChange(false);
+      })
+      .catch((error: unknown) => {
+        toast.error(error instanceof Error ? error.message : String(error));
+      });
   });
 
   return (
@@ -88,21 +93,6 @@ export function ProjectSettingsDialog({ project, open, onOpenChange }: { project
                       </button>
                     ))}
                   </div>
-                </Fieldset>
-              )}
-            />
-            <Controller
-              control={form.control}
-              name="visibility"
-              render={({ field }) => (
-                <Fieldset legend={t("visibilityLegend")}>
-                  <RadioCardGroup value={field.value} onValueChange={field.onChange} className="grid gap-2 sm:grid-cols-2">
-                    <RadioCard value="private" title={t("visibilityPrivate")} description={t("visibilityPrivateDesc")} />
-                    <RadioCard value="team" title={t("visibilityTeam")} description={t("visibilityTeamDesc")} />
-                  </RadioCardGroup>
-                  {project.visibility === "community" ? (
-                    <p className="text-caption text-fg-secondary">{t("communityNote")}</p>
-                  ) : null}
                 </Fieldset>
               )}
             />

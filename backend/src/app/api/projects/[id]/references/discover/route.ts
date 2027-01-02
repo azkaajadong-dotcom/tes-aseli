@@ -17,8 +17,10 @@ import {
 type RouteContext = { params: Promise<{ id: string }> };
 
 /**
- * GET  /api/projects/[id]/references/discover?page=&pageSize=&ideaId=&order=
+ * GET  /api/projects/[id]/references/discover?page=&pageSize=&ideaId=&order=&discoveryRunId=
  *   Lists stored AI-suggested reference leads for the project (content:read).
+ *   Pass `discoveryRunId` (the `runId` returned by POST or a run from
+ *   GET .../discover/runs) to read the leads of ONE discovery run only.
  *
  * POST /api/projects/[id]/references/discover
  *   Header: Idempotency-Key (required, 8..200 chars; scope reference_discovery)

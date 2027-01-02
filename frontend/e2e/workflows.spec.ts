@@ -385,8 +385,31 @@ test.describe("auth options (connected app)", () => {
     await page.goto("/sign-in");
     await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: /Continue with/ })).toHaveCount(0);
+    // Password recovery is reachable from sign-in and has a working request form.
+    await page.getByTestId("forgot-password-link").click();
+    await expect(page).toHaveURL(/\/forgot-password$/);
+    await expect(page.getByLabel("Email address").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send reset link" })).toBeVisible();
+  });
+
+  test("forgot password answers uniformly for unknown emails and shows the generic message", async ({ page }) => {
     await page.goto("/forgot-password");
-    await expect(page.getByText("Password recovery is not connected yet")).toBeVisible();
+    await page.getByLabel("Email address").fill(`unknown-${Date.now()}@karsavena.test`);
+    await page.getByRole("button", { name: "Send reset link" }).click();
+    // Anti-enumeration: the same generic confirmation is shown for any email.
+    await expect(page.getByText(/If an account exists for that email/).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/do not have an account|not registered|no account/i)).toHaveCount(0);
+  });
+
+  test("emailed confirmation link with an invalid token shows a generic error", async ({ page }) => {
+    await page.goto("/auth/confirm?token_hash=not-a-real-token&type=signup");
+    await expect(page.getByText("This link is no longer valid").first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("link", { name: "Go to sign in" })).toBeVisible();
+  });
+
+  test("password reset page without a recovery session shows the generic invalid state", async ({ page }) => {
+    await page.goto("/reset-password");
+    await expect(page.getByText("This reset link is no longer valid").first()).toBeVisible({ timeout: 15_000 });
   });
 });
 

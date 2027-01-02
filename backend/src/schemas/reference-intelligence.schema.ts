@@ -55,9 +55,25 @@ export const listReferenceSuggestionsQuerySchema = z
     page: pageParamSchema,
     pageSize: pageSizeParamSchema,
     ideaId: uuidSchema.optional(),
+    /** Restrict to the leads persisted by one discovery run. */
+    discoveryRunId: uuidSchema.optional(),
     order: z.enum(["asc", "desc"]).default("desc"),
   })
   .strict();
+
+/** GET /api/projects/[id]/references/discover/runs */
+export const listReferenceDiscoveryRunsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+    order: z.enum(["asc", "desc"]).default("desc"),
+    before: z.string().datetime({ offset: true }).optional(),
+    beforeId: uuidSchema.optional(),
+  })
+  .strict()
+  .refine((value) => (value.before === undefined) === (value.beforeId === undefined), {
+    path: ["beforeId"],
+    message: "before and beforeId must be provided together",
+  });
 
 /** POST /api/elements/[id]/transformations */
 export const proposeTransformationBodySchema = z
@@ -79,6 +95,7 @@ export type ExtractElementsBody = z.infer<typeof extractElementsBodySchema>;
 export type ListReferenceExtractionsQuery = z.infer<typeof listReferenceExtractionsQuerySchema>;
 export type DiscoverReferencesBody = z.infer<typeof discoverReferencesBodySchema>;
 export type ListReferenceSuggestionsQuery = z.infer<typeof listReferenceSuggestionsQuerySchema>;
+export type ListReferenceDiscoveryRunsQuery = z.infer<typeof listReferenceDiscoveryRunsQuerySchema>;
 export type ProposeTransformationBody = z.infer<typeof proposeTransformationBodySchema>;
 export type ListTransformationRunsQuery = z.infer<typeof listTransformationRunsQuerySchema>;
 

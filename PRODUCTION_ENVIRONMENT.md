@@ -71,6 +71,7 @@ the backend's Supabase directly).
 | `HTTP_RATE_LIMIT_AUTH_IP_WINDOW_SECONDS` | `server.ts` | Optional | No | Default 900. |
 | `HTTP_RATE_LIMIT_AI_MAX` | `server.ts` | Optional | No | Default 60. |
 | `HTTP_RATE_LIMIT_AI_WINDOW_SECONDS` | `server.ts` | Optional | No | Default 60. |
+| `KARSAVENA_SITE_URL` | `src/lib/auth/site-url.ts` | Production, Preview, Development | No — **server-only** | Public origin of the web app used to build emailed confirmation and password-reset links (e.g. `https://karsavena.my.id`). **Required in production** (the backend refuses to send links without it); defaults to `http://127.0.0.1:3000` outside production. Add `<origin>/auth/confirm` and `<origin>/reset-password` to the Supabase Auth redirect allow-list. |
 | `SESSION_COOKIE_SECURE` | `src/lib/supabase/cookie-options.ts` | Optional (do **not** set in production) | No | Overrides the `Secure` flag. Default in production is `Secure` (true). Only set `false` for a local production build over plain `http://127.0.0.1`. |
 | `NODE_ENV` | Next.js, cookie options, logger | Set by Vercel automatically | No | `production` on Vercel builds. |
 
@@ -89,8 +90,8 @@ the backend's Supabase directly).
 
 | Variable | Used by | Environment | Secret? | Notes |
 |---|---|---|---|---|
+| `NEXT_PUBLIC_CONTACT_EMAIL` | `src/components/marketing/info-pages.tsx` (Contact) | Production, Preview, Development | No (public) | Real, monitored support mailbox shown on `/contact`. When unset the page keeps an honest placeholder. |
 | `KARSAVENA_BACKEND_URL` | `src/app/api/backend/[...path]/route.ts` | Production, Preview, Development | No — but **server-only** (no `NEXT_PUBLIC_`) | Base URL of the backend API, used only by the BFF proxy. **Production**: the backend Vercel project's production URL. **Preview**: a stable backend preview/staging URL — never the production database by accident. |
-| `KARSAVENA_ENABLE_DEV_SEED` | `src/app/dev/seed/page.tsx` | Development only (`1`) | No | Enables `/dev/seed` (signs in a known test account). Leave **unset** on Production and Preview. |
 | `NODE_ENV` | Next.js / CSP (`next.config.ts` adds `'unsafe-eval'` only in development) | Set by Vercel | No | `production` on Vercel. |
 | `E2E_BASE_URL` | `playwright.config.ts`, `e2e/fixtures.ts` | Local/CI only | No | Playwright target URL. |
 | `E2E_VIEWPORTS`, `E2E_THEMES` | `e2e/smoke.spec.ts` | Local/CI only | No | Test matrix knobs. |
@@ -107,10 +108,11 @@ For each project (Settings → Environment Variables):
 
 - [ ] `karsavena-backend` — Production: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `HTTP_RATE_LIMIT_PEPPER`, `NEXROUTER_API_KEY`, `NEXROUTER_PRICING`, at least `NEXROUTER_MODEL_BALANCED` (or `NEXROUTER_MODEL`), optional `NEXROUTER_MODEL_CAPABILITIES`.
 - [ ] `karsavena-backend` — Preview: point at a **separate** Supabase project (staging) or at minimum a separate branch database; never reuse Production secrets by accident. (Vercel Preview env variables are separate from Production.)
+- [ ] `karsavena-backend` — `KARSAVENA_SITE_URL` = frontend production origin (e.g. `https://karsavena.my.id`); add `/auth/confirm` and `/reset-password` to the Supabase Auth redirect allow-list.
 - [ ] `karsavena-backend` — `SESSION_COOKIE_SECURE` **unset** (defaults to Secure in production).
 - [ ] `karsavena-frontend` — Production: `KARSAVENA_BACKEND_URL` = backend production URL.
 - [ ] `karsavena-frontend` — Preview: `KARSAVENA_BACKEND_URL` = backend preview URL (or a dedicated staging backend). Do not point preview at the production backend if a separate backend preview exists.
-- [ ] `karsavena-frontend` — `KARSAVENA_ENABLE_DEV_SEED` **not set** on Production or Preview.
+- [ ] `karsavena-frontend` — no `/dev/seed` route exists; verify `GET /dev/seed` returns **404** after deploy.
 - [ ] Node.js version: `26.x` (project setting; `engines.node` in `package.json` also enforces it).
 - [ ] Root Directory: `backend` for the backend project, `frontend` for the frontend project.
 - [ ] Install / Build:

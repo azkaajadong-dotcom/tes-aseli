@@ -961,14 +961,14 @@ isOneToOne: false
                   ]
                 },"profiles": {
                   Row: {
-                    "avatar_url": string | null,"created_at": string,"display_name": string,"id": string,"updated_at": string
+                    "age_group": string | null,"avatar_url": string | null,"created_at": string,"display_name": string,"guardian_consent": Json | null,"id": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "avatar_url"?: string | null,"created_at"?: string,"display_name": string,"id": string,"updated_at"?: string
+                    "age_group"?: string | null,"avatar_url"?: string | null,"created_at"?: string,"display_name": string,"guardian_consent"?: Json | null,"id": string,"updated_at"?: string
                   }
                   Update: {
-                    "avatar_url"?: string | null,"created_at"?: string,"display_name"?: string,"id"?: string,"updated_at"?: string
+                    "age_group"?: string | null,"avatar_url"?: string | null,"created_at"?: string,"display_name"?: string,"guardian_consent"?: Json | null,"id"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     

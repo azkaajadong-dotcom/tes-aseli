@@ -13,7 +13,8 @@
     "lint": "eslint",
     "test:e2e": "playwright test",
     "test:smoke": "playwright test e2e/smoke.spec.ts",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "test:unit": "node --import ./tests/unit/setup.mjs --test tests/unit/*.test.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.34",

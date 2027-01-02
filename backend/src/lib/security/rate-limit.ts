@@ -14,9 +14,10 @@ import { logger } from "@/lib/security/logger";
  * restarts. No in-memory counters are used.
  *
  * Buckets:
- *  - auth_login / auth_register: keyed by a SHA-256 digest of the normalized
- *    email (one account cannot be brute-forced past the limit regardless of
- *    source IP).
+ *  - auth_login / auth_register / auth_resend / auth_recovery: keyed by an
+ *    HMAC digest of the normalized email (or, for confirmation attempts, the
+ *    client IP) — one subject cannot be brute-forced past the limit
+ *    regardless of source IP.
  *  - auth_ip: a single per-client-IP ceiling combining login + register.
  *  - ai_invoke: keyed by the verified session user **in the database**
  *    (auth.uid()); the application cannot choose or spoof the subject.
@@ -27,9 +28,22 @@ import { logger } from "@/lib/security/logger";
  * authorization or the AI quota/budget logic (consume_ai_quota).
  */
 
-export type AuthRateLimitAction = "login" | "register";
+export type AuthRateLimitAction = "login" | "register" | "resend" | "recovery";
 
-export type RateLimitBucket = "auth_login" | "auth_register" | "auth_ip" | "ai_invoke";
+export type RateLimitBucket =
+  | "auth_login"
+  | "auth_register"
+  | "auth_ip"
+  | "ai_invoke"
+  | "auth_resend"
+  | "auth_recovery";
+
+const ACCOUNT_BUCKET: Record<AuthRateLimitAction, RateLimitBucket> = {
+  login: "auth_login",
+  register: "auth_register",
+  resend: "auth_resend",
+  recovery: "auth_recovery",
+};
 
 /**
  * Deterministic, non-reversible subject digest (domain-separated). When a
@@ -115,6 +129,29 @@ interface BucketDecision {
   retryAfterSeconds: number;
 }
 
+/**
+ * Buckets added by migration 0042 → equivalent buckets that exist in the
+ * pre-0042 database. The rate-limit subject already includes the action
+ * ("auth-account:<action>:<email>" / "auth-recovery-ip:<ip>"), so a fallback
+ * bucket cannot be shared or drained by a different action/limit: it only
+ * changes which allowed bucket name holds the same, still-isolated counter.
+ */
+const LEGACY_BUCKET: Partial<Record<RateLimitBucket, RateLimitBucket>> = {
+  auth_resend: "auth_register",
+  auth_recovery: "auth_ip",
+};
+
+function isInvalidBucketError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const record = error as { message?: unknown; code?: unknown };
+  return (
+    typeof record.message === "string" &&
+    /invalid rate limit bucket/i.test(record.message)
+  );
+}
+
+let warnedLegacyBucket = false;
+
 async function consumeBucket(
   supabase: AppSupabaseClient,
   bucket: RateLimitBucket,
@@ -123,12 +160,30 @@ async function consumeBucket(
   windowSeconds: number,
   unavailable: () => AppError,
 ): Promise<BucketDecision> {
-  const { data, error } = await supabase.rpc("consume_http_rate_limit", {
-    p_bucket: bucket,
-    p_subject: subject,
-    p_limit: limit,
-    p_window_seconds: windowSeconds,
-  });
+  const call = (name: RateLimitBucket) =>
+    supabase.rpc("consume_http_rate_limit", {
+      p_bucket: name,
+      p_subject: subject,
+      p_limit: limit,
+      p_window_seconds: windowSeconds,
+    });
+
+  let { data, error } = await call(bucket);
+
+  // Migration 0042 (auth_resend / auth_recovery buckets) may not be applied
+  // yet — e.g. a backend deployed ahead of the migration. Fall back to an
+  // existing bucket with the same subject-scoped counter instead of failing
+  // every request; limits are identical.
+  const legacy = LEGACY_BUCKET[bucket];
+  if (error && legacy && isInvalidBucketError(error)) {
+    if (!warnedLegacyBucket) {
+      warnedLegacyBucket = true;
+      logger.warn(
+        "Rate-limit buckets auth_resend/auth_recovery are not available yet; using legacy bucket names until migration 0042 is applied.",
+      );
+    }
+    ({ data, error } = await call(legacy));
+  }
 
   if (error) {
     // Fail closed: if the limiter cannot be evaluated, the request is not
@@ -188,8 +243,31 @@ export async function enforceAuthAccountRateLimit(
   const emailKey = input.email.trim().toLowerCase();
   const decision = await consumeBucket(
     supabase,
-    input.action === "login" ? "auth_login" : "auth_register",
+    ACCOUNT_BUCKET[input.action],
     hashRateLimitSubject("auth-account", input.action, emailKey),
+    env.HTTP_RATE_LIMIT_AUTH_ACCOUNT_MAX,
+    env.HTTP_RATE_LIMIT_AUTH_ACCOUNT_WINDOW_SECONDS,
+    authUnavailable,
+  );
+  if (!decision.allowed) throw rateLimitedError(decision.retryAfterSeconds);
+}
+
+/**
+ * Per-client-IP bucket for anonymous confirmation-link attempts (confirm
+ * route) — bounds guessing of single-use token hashes. Uses the dedicated
+ * auth_recovery bucket so confirmation attempts do not consume the login +
+ * register IP ceiling.
+ */
+export async function enforceAuthRecoveryIpRateLimit(
+  supabase: AppSupabaseClient,
+  request: Request,
+): Promise<void> {
+  const env = getServerEnv();
+  const ip = getClientIp(request);
+  const decision = await consumeBucket(
+    supabase,
+    "auth_recovery",
+    hashRateLimitSubject("auth-recovery-ip", ip),
     env.HTTP_RATE_LIMIT_AUTH_ACCOUNT_MAX,
     env.HTTP_RATE_LIMIT_AUTH_ACCOUNT_WINDOW_SECONDS,
     authUnavailable,

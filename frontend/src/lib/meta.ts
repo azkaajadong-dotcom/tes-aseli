@@ -224,7 +224,7 @@ export const TEST_STATUS: Record<TestStatus, Meta> = {
   planned: { label: "Planned", icon: CircleDashed, tone: "neutral" },
   running: { label: "Running", icon: Timer, tone: "info" },
   completed: { label: "Completed", icon: CircleCheck, tone: "success" },
-  cancelled: { label: "Cancelled", icon: CircleX, tone: "neutral" },
+  cancelled: { label: "Canceled", icon: CircleX, tone: "neutral" },
 };
 
 export const EVALUATION_CATEGORY: Record<EvaluationCategory, Meta> = {

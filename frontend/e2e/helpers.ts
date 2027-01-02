@@ -92,16 +92,6 @@ export async function signInAccount(page: Page, account: TestAccount): Promise<v
   expect(me.status()).toBe(200);
 }
 
-/**
- * Registers a fresh account and signs the browser in as it. Returns the account
- * (including the starter project id) so tests can navigate to the workspace.
- */
-export async function seed(page: Page, options: { prefix?: string; projectName?: string } = {}): Promise<TestAccount> {
-  const account = await createAccount(page.request, options);
-  await signInAccount(page, account);
-  return account;
-}
-
 export async function setTheme(page: Page, theme: "light" | "dark" | "system") {
   await page.addInitScript((t) => window.localStorage.setItem("karsavena-theme", t), theme);
 }

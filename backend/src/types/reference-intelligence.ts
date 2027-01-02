@@ -88,6 +88,31 @@ export interface DiscoverReferencesResult {
   corrected: boolean;
 }
 
+/**
+ * Summary of one stored reference-discovery run, used to scope the UI to a
+ * single search (the latest run) without losing the immutable history.
+ */
+export interface ReferenceDiscoveryRunSummary {
+  /** Same value as discoveryRunId (kept as `id` for list keying). */
+  id: string;
+  discoveryRunId: string;
+  ideaId: string | null;
+  createdAt: string;
+  /** Keywords chosen by the model for this run (output.searchKeywords). */
+  searchKeywords: string[];
+  /** The user's search direction recorded in the run's input snapshot. */
+  instructions: string | null;
+  /** How many leads the user asked for (1..8), when recorded. */
+  requestedCount: number | null;
+  /** Number of persisted suggestions belonging to this run. */
+  suggestionCount: number;
+}
+
+export interface ReferenceDiscoveryRunListResult {
+  runs: ReferenceDiscoveryRunSummary[];
+  hasMore: boolean;
+}
+
 export interface ReferenceSuggestionListResult {
   suggestions: ReferenceSuggestion[];
   total: number;

@@ -19,10 +19,19 @@ export interface AuthUserDto {
   createdAt: string;
 }
 
+export type AgeGroupDto = "under-13" | "13-17" | "18-plus";
+
+export interface GuardianConsentDto {
+  guardianName: string;
+  confirmedAt: string;
+}
+
 export interface ProfileDto {
   id: string;
   displayName: string;
   avatarUrl: string | null;
+  ageGroup: AgeGroupDto | null;
+  guardianConsent: GuardianConsentDto | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -33,9 +42,28 @@ export interface MeDto {
 }
 
 export interface RegisterResultDto {
+  /**
+   * Only present when a session was established immediately (confirmation
+   * disabled). Confirmation-required signups return the same uniform shape
+   * for new and existing emails — no user id is exposed.
+   */
   user: AuthUserDto | null;
   requiresEmailConfirmation: boolean;
   sessionEstablished: boolean;
+}
+
+export interface AccountDeletionImpactDto {
+  ownedProjects: Array<{ id: string; name: string; memberCount: number }>;
+  collaborativeProjects: Array<{ id: string; name: string; role: string }>;
+  ownedCount: number;
+  collaborativeCount: number;
+}
+
+export interface ConfirmAuthResultDto {
+  /** Frontend route to continue to: "/reset-password" or "/dashboard". */
+  next: string;
+  recovery: boolean;
+  user: AuthUserDto;
 }
 
 export interface LoginResultDto {
@@ -319,6 +347,23 @@ export interface DiscoverReferencesResultDto {
   suggestions: ReferenceSuggestionDto[];
   replay: boolean;
   corrected: boolean;
+}
+
+/** One stored discovery run (GET /projects/:id/references/discover/runs). */
+export interface ReferenceDiscoveryRunDto {
+  id: string;
+  discoveryRunId: string;
+  ideaId: string | null;
+  createdAt: string;
+  searchKeywords: string[];
+  instructions: string | null;
+  requestedCount: number | null;
+  suggestionCount: number;
+}
+
+export interface ReferenceDiscoveryRunListDto {
+  runs: ReferenceDiscoveryRunDto[];
+  hasMore: boolean;
 }
 
 export interface ReferenceExtractionDto {

@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import { getPublicEnv } from "@/lib/env/public";
-import { sessionCookieOptions } from "@/lib/supabase/cookie-options";
+import { hardenAuthCookieOptions, sessionCookieOptions } from "@/lib/supabase/cookie-options";
 
 export type AppSupabaseClient = SupabaseClient<Database>;
 
@@ -28,7 +28,7 @@ export async function createSupabaseServerClient(): Promise<AppSupabaseClient> {
       setAll(cookiesToSet) {
         try {
           for (const { name, value, options } of cookiesToSet) {
-            cookieStore.set(name, value, { ...options, ...sessionCookieOptions() });
+            cookieStore.set(name, value, hardenAuthCookieOptions(name, options));
           }
         } catch {
           // Called from a Server Component where cookies are read-only.

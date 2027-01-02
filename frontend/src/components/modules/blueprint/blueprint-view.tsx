@@ -478,7 +478,13 @@ function ExportDialog({ project, open, onOpenChange, onExported, users, meId, st
   // The timestamp is captured when the Export button is clicked (never during render).
   const stamp = stampProp ?? project.updatedAt;
   const md = useMemo(() => buildBlueprintMarkdown(project, users, meId, options, formatDate(stamp)), [project, users, meId, includeLiveData, includeProvenance, stamp]);
+  const json = useMemo(() => buildBlueprintJson(project, users, meId, options, stamp), [project, users, meId, includeLiveData, includeProvenance, stamp]);
   const base = slugify(project.blueprint.title || project.title);
+
+  // The preview must match the selected format: JSON shows real JSON text
+  // (what the downloaded file contains), Markdown shows the Markdown source.
+  const previewText = format === "json" ? json : md;
+  const previewLines = format === "json" ? 40 : 14;
 
   const doExport = () => {
     if (format === "md") {
@@ -486,7 +492,15 @@ function ExportDialog({ project, open, onOpenChange, onExported, users, meId, st
       onExported("Markdown");
       toast.success(t("mdExported"), { description: t("downloaded", { file: `${base}.md` }) });
     } else if (format === "json") {
-      downloadTextFile(`${base}.json`, buildBlueprintJson(project, users, meId, options, stamp), "application/json;charset=utf-8");
+      // Validate the JSON parses before offering the file (guards against a
+      // malformed export ever being downloaded).
+      try {
+        JSON.parse(json);
+      } catch {
+        toast.error(t("jsonExported"), { description: t("downloaded", { file: `${base}.json` }) });
+        return;
+      }
+      downloadTextFile(`${base}.json`, json, "application/json;charset=utf-8");
       onExported("JSON");
       toast.success(t("jsonExported"), { description: t("downloaded", { file: `${base}.json` }) });
     } else {
@@ -520,7 +534,14 @@ function ExportDialog({ project, open, onOpenChange, onExported, users, meId, st
           {format !== "print" ? (
             <div>
               <p className="mb-1 text-caption font-semibold text-fg-secondary">{t("preview")}</p>
-              <pre className="max-h-48 overflow-auto rounded-md border border-border bg-sunken p-3 font-mono text-caption whitespace-pre-wrap text-fg">{md.split("\n").slice(0, 14).join("\n")}{md.split("\n").length > 14 ? "\n…" : ""}</pre>
+              <pre
+                data-testid="blueprint-export-preview"
+                data-preview-format={format}
+                className="max-h-48 overflow-auto rounded-md border border-border bg-sunken p-3 font-mono text-caption whitespace-pre-wrap text-fg"
+              >
+                {previewText.split("\n").slice(0, previewLines).join("\n")}
+                {previewText.split("\n").length > previewLines ? "\n…" : ""}
+              </pre>
             </div>
           ) : (
             <Alert tone="info" title={t("printingTitle")}>

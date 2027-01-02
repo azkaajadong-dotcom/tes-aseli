@@ -41,6 +41,7 @@ const persistReferenceSuggestions = vi.fn();
 const findReferenceDiscoveryRunById = vi.fn();
 const findReferenceSuggestionsByIds = vi.fn();
 const listReferenceSuggestions = vi.fn();
+const listReferenceDiscoveryRunSummaries = vi.fn();
 const persistElementTransformationRun = vi.fn();
 const findElementTransformationRunById = vi.fn();
 const listElementTransformationRuns = vi.fn();
@@ -71,6 +72,7 @@ vi.mock("@/repositories/reference-intelligence.repository", () => ({
   findReferenceDiscoveryRunById: (...args: unknown[]) => findReferenceDiscoveryRunById(...args),
   findReferenceSuggestionsByIds: (...args: unknown[]) => findReferenceSuggestionsByIds(...args),
   listReferenceSuggestions: (...args: unknown[]) => listReferenceSuggestions(...args),
+  listReferenceDiscoveryRunSummaries: (...args: unknown[]) => listReferenceDiscoveryRunSummaries(...args),
   persistElementTransformationRun: (...args: unknown[]) => persistElementTransformationRun(...args),
   findElementTransformationRunById: (...args: unknown[]) => findElementTransformationRunById(...args),
   listElementTransformationRuns: (...args: unknown[]) => listElementTransformationRuns(...args),
@@ -484,6 +486,119 @@ describe("reference intelligence service (mocked)", () => {
     // No URL field is ever sent to persistence.
     const arg = persistReferenceSuggestions.mock.calls[0]![1] as { suggestions: Array<Record<string, unknown>> };
     expect(arg.suggestions[0]).not.toHaveProperty("sourceUrl");
+  });
+
+  it("caps persisted discovery leads at the requested count and records the search direction in the run snapshot", async () => {
+    const { discoverReferences } = await import("@/services/reference-intelligence.service");
+    // The model returns three leads; the caller asked for one.
+    generateStructured.mockResolvedValue(
+      aiResult({
+        searchKeywords: ["flexible photovoltaic fabric"],
+        suggestions: [
+          ...validDiscoveryOutput.suggestions,
+          {
+            title: "Third lead that exceeds the requested count",
+            sourceType: "industry report",
+            relevanceExplanation: "Extra.",
+            searchKeywords: ["extra"],
+            whatToLookFor: "Extra.",
+            verificationSteps: ["Verify it"],
+          },
+        ],
+      }),
+    );
+    persistReferenceSuggestions.mockResolvedValue({ runId: "disc-1", suggestionIds: ["sug-1"] });
+
+    const result = await discoverReferences(supabase, user, "project-1", {
+      idempotencyKey: key,
+      count: 1,
+      instructions: "Search direction: keeping drinks cool without electricity",
+    });
+
+    expect(result.suggestions).toHaveLength(1);
+    const persistedArg = persistReferenceSuggestions.mock.calls[0]![1] as {
+      suggestions: unknown[];
+      output: { suggestions: unknown[] };
+      inputSnapshot: Record<string, unknown>;
+    };
+    // Only the requested number of leads is persisted, and the stored output mirrors it.
+    expect(persistedArg.suggestions).toHaveLength(1);
+    expect(persistedArg.output.suggestions).toHaveLength(1);
+    // The search direction is recorded so the history can show what was asked.
+    expect(persistedArg.inputSnapshot).toMatchObject({
+      instructions: "Search direction: keeping drinks cool without electricity",
+      count: 1,
+    });
+  });
+
+  it("rejects an over-long sourceType during bounded validation", async () => {
+    const { discoverReferences } = await import("@/services/reference-intelligence.service");
+    generateStructured.mockResolvedValue(
+      aiResult({
+        searchKeywords: ["k"],
+        suggestions: [
+          {
+            ...validDiscoveryOutput.suggestions[0],
+            sourceType: "x".repeat(61),
+          },
+        ],
+      }),
+    );
+    await expect(
+      discoverReferences(supabase, user, "project-1", { idempotencyKey: key, count: 1 }),
+    ).rejects.toMatchObject({ code: "AI_INVALID_OUTPUT" });
+    expect(persistReferenceSuggestions).not.toHaveBeenCalled();
+  });
+
+  it("lists discovery run summaries scoped to the project with cursor pagination", async () => {
+    const { listReferenceDiscoveryRunsForProject } = await import("@/services/reference-intelligence.service");
+    listReferenceDiscoveryRunSummaries.mockResolvedValue({
+      runs: [
+        {
+          id: "run-2",
+          discoveryRunId: "run-2",
+          ideaId: null,
+          createdAt: "2027-01-01T12:00:00Z",
+          searchKeywords: ["craft"],
+          instructions: "Search direction: traditional craft",
+          requestedCount: 5,
+          suggestionCount: 5,
+        },
+      ],
+      hasMore: false,
+    });
+
+    const result = await listReferenceDiscoveryRunsForProject(supabase, user, "project-1", {
+      limit: 20,
+      order: "desc",
+      before: "2027-01-01T12:00:00Z",
+      beforeId: "11111111-1111-4111-8111-111111111111",
+    });
+
+    expect(result.runs).toHaveLength(1);
+    expect(requireProjectPermission).toHaveBeenCalledWith(supabase, user, "project-1", "content:read");
+    expect(listReferenceDiscoveryRunSummaries).toHaveBeenCalledWith(supabase, "project-1", {
+      limit: 20,
+      order: "desc",
+      cursor: { createdAt: "2027-01-01T12:00:00Z", id: "11111111-1111-4111-8111-111111111111" },
+    });
+  });
+
+  it("scopes stored suggestion listing to one discovery run when requested", async () => {
+    const { listReferenceSuggestionsForProject } = await import("@/services/reference-intelligence.service");
+    listReferenceSuggestions.mockResolvedValue({ suggestions: [], total: 0 });
+    await listReferenceSuggestionsForProject(supabase, user, "project-1", {
+      page: 1,
+      pageSize: 20,
+      order: "desc",
+      discoveryRunId: "22222222-2222-4222-8222-222222222222",
+    });
+    expect(listReferenceSuggestions).toHaveBeenCalledWith(supabase, "project-1", {
+      page: 1,
+      pageSize: 20,
+      order: "desc",
+      discoveryRunId: "22222222-2222-4222-8222-222222222222",
+    });
   });
 
   it("rejects invalid discovery output without persisting", async () => {

@@ -16,7 +16,7 @@ import { useAppStore } from "@/lib/store/store";
 import type { NotificationType } from "@/lib/store/types";
 import { cn } from "@/lib/utils";
 
-const FILTERS: (NotificationType | "all")[] = ["all", "ai", "decision", "comment", "feedback", "system"];
+const FILTERS: (NotificationType | "all")[] = ["all", "ai", "decision", "comment", "feedback", "invitation", "member", "system"];
 
 export function NotificationsView() {
   const t = useTranslations("App.Account.notifications");

@@ -3,6 +3,7 @@ import { Inter, Plus_Jakarta_Sans } from "next/font/google";
 import { NextIntlClientProvider } from "next-intl";
 import { getLocale, getTranslations } from "next-intl/server";
 import { Providers } from "@/components/providers";
+import { SITE_ORIGIN } from "@/lib/seo";
 import "./globals.css";
 
 const jakarta = Plus_Jakarta_Sans({
@@ -21,13 +22,29 @@ const inter = Inter({
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("Meta");
+  const description = t("siteDescription");
   return {
+    metadataBase: new URL(SITE_ORIGIN),
     title: {
       default: t("siteTitle"),
       template: "%s · KARSAVENA",
     },
-    description: t("siteDescription"),
+    description,
     applicationName: "KARSAVENA",
+    openGraph: {
+      type: "website",
+      siteName: "KARSAVENA",
+      title: t("siteTitle"),
+      description,
+      url: SITE_ORIGIN,
+      images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: "KARSAVENA — From raw ideas to traceable innovation" }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: t("siteTitle"),
+      description,
+      images: ["/opengraph-image"],
+    },
   };
 }
 

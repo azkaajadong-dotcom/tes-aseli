@@ -62,6 +62,7 @@ import type {
   ProjectMemberDto,
   ProjectRole,
   ProjectWithRoleDto,
+  ReferenceDiscoveryRunDto,
   ReferenceDto,
   ReferenceSuggestionDto,
   ElementTransformationRunDto,
@@ -83,7 +84,16 @@ export interface ProjectDetails {
   analysisRuns: AnyAnalysisRunDto[];
   analysisReviews: Record<string, AnalysisReviewDto[]>;
   branches: Record<string, { outgoing: ConceptBranchDto[]; incoming: ConceptBranchDto[] }>;
+  /**
+   * ALL stored research leads for the project (immutable history, newest first).
+   * UI results must be scoped to `latestDiscoveryRunId` / `discoveryRuns`,
+   * never rendered wholesale.
+   */
   referenceSuggestions: ReferenceSuggestionDto[];
+  /** Stored discovery runs, newest first (small keyset page). */
+  discoveryRuns: ReferenceDiscoveryRunDto[];
+  /** Newest discovery run id (or null when none exists). */
+  latestDiscoveryRunId: string | null;
   extractionRuns: Record<string, ReferenceExtractionDto[]>;
   transformationRuns: Record<string, ElementTransformationRunDto[]>;
   conceptApprovals: Record<string, ContentApprovalDto[]>;
@@ -194,7 +204,20 @@ function buildProject(
   });
 
   const latestBlueprint = blueprintDtos.at(-1) ?? null;
-  const blueprint = latestBlueprint ? blueprintFromDto(latestBlueprint, blueprintDtos) : { title: dto.name, sections: [], versions: [] };
+  // Blueprint versions are immutable snapshots, so a project rename does not
+  // rewrite the stored default title. The latest blueprint's DISPLAY title
+  // follows the current project name only while it still has the default
+  // pattern recorded at generation time ("Innovation blueprint: <old name>").
+  // Either way a manually titled blueprint is never overwritten.
+  const defaultBlueprintTitlePattern = /^Innovation blueprint: .+$/;
+  const followsProjectName =
+    latestBlueprint !== null && defaultBlueprintTitlePattern.test(latestBlueprint.title);
+  const blueprintTitle = followsProjectName
+    ? `Innovation blueprint: ${dto.name}`.slice(0, 200)
+    : latestBlueprint?.title ?? dto.name;
+  const blueprint = latestBlueprint
+    ? { ...blueprintFromDto(latestBlueprint, blueprintDtos), title: blueprintTitle }
+    : { title: dto.name, sections: [], versions: [] };
 
   const elementList = elements.map((e) => elementFromDto(e, lineageNodeStatus.get(e.id) === "rejected" ? "rejected" : null));
   const evidenceList = evidence.map((e) => evidenceFromDto(e));
@@ -247,7 +270,7 @@ function buildProject(
 
 /** Fetch one project's complete data, adapted for the UI. */
 export async function fetchProjectAggregate(projectId: string): Promise<ProjectAggregate> {
-  const [projectRes, membersRes, ideasRes, referencesRes, elementsRes, decisionsRes, evaluationsRes, criteriaRes, evidenceRes, assumptionsRes, blueprintsRes, commentsRes, activityRes, lineageRes, contributorsRes, summaryRes, assistantRes, suggestionsRes] =
+  const [projectRes, membersRes, ideasRes, referencesRes, elementsRes, decisionsRes, evaluationsRes, criteriaRes, evidenceRes, assumptionsRes, blueprintsRes, commentsRes, activityRes, lineageRes, contributorsRes, summaryRes, assistantRes, suggestionsRes, discoveryRunsRes] =
     await Promise.all([
       projectsApi.get(projectId),
       projectsApi.members(projectId),
@@ -267,6 +290,7 @@ export async function fetchProjectAggregate(projectId: string): Promise<ProjectA
       activityApi.summary(projectId, 7).catch(() => ({ data: null as ActivitySummaryDto | null })),
       assistantApi.history(projectId, { pageSize: 50, order: "desc" }).catch(() => ({ data: [] as AssistantQueryDto[] })),
       referencesApi.discoveryHistory(projectId, { pageSize: 100 }).catch(() => ({ data: [] as ReferenceSuggestionDto[] })),
+      referencesApi.discoveryRuns(projectId, { limit: 20 }).catch(() => ({ data: { runs: [], hasMore: false } as import("./types").ReferenceDiscoveryRunListDto })),
     ]);
 
   const ideas = ideasRes.data;
@@ -351,6 +375,8 @@ export async function fetchProjectAggregate(projectId: string): Promise<ProjectA
     analysisReviews: {},
     branches,
     referenceSuggestions: suggestionsRes.data,
+    discoveryRuns: discoveryRunsRes.data.runs,
+    latestDiscoveryRunId: discoveryRunsRes.data.runs[0]?.discoveryRunId ?? null,
     extractionRuns: {},
     transformationRuns: {},
     conceptApprovals: {},
@@ -391,7 +417,14 @@ export async function fetchProjectList(params: Record<string, string | number | 
 }
 
 /** Build the frontend profile for the authenticated user. */
-export function currentUserFromMe(me: { user: { id: string; email: string | null; createdAt: string }; profile: { displayName: string } | null }): UserProfile {
+export function currentUserFromMe(me: {
+  user: { id: string; email: string | null; createdAt: string };
+  profile: {
+    displayName: string;
+    ageGroup?: import("./types").AgeGroupDto | null;
+    guardianConsent?: { guardianName: string; confirmedAt: string } | null;
+  } | null;
+}): UserProfile {
   return userFromAuth(me.user, me.profile);
 }
 

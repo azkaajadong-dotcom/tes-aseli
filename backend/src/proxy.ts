@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import type { Database } from "@/types/database";
-import { sessionCookieOptions } from "@/lib/supabase/cookie-options";
+import { hardenAuthCookieOptions, sessionCookieOptions } from "@/lib/supabase/cookie-options";
+import { allowedMethodsForApiPath, methodNotAllowedResponse } from "@/lib/api/route-method-guard";
 
 /**
  * Next.js 16 proxy (formerly middleware).
@@ -12,6 +13,24 @@ import { sessionCookieOptions } from "@/lib/supabase/cookie-options";
  * copy cookies onto the outgoing response.
  */
 export async function proxy(request: NextRequest): Promise<NextResponse> {
+  // API routes: unsupported methods on a KNOWN path get the JSON error
+  // envelope with an Allow header (Next's built-in 405 has neither a body nor
+  // Allow). Unknown paths fall through to the catch-all JSON 404 route.
+  if (request.nextUrl.pathname.startsWith("/api/")) {
+    const allowed = allowedMethodsForApiPath(request.nextUrl.pathname);
+    const method = request.method.toUpperCase();
+    // OPTIONS is left to Next's automatic handler (it answers 204 with the
+    // correct Allow header for the route's exported methods).
+    if (
+      method !== "OPTIONS" &&
+      allowed &&
+      !allowed.includes(method) &&
+      !(method === "HEAD" && allowed.includes("GET"))
+    ) {
+      return methodNotAllowedResponse(allowed) as unknown as NextResponse;
+    }
+  }
+
   let response = NextResponse.next({ request });
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -35,7 +54,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
         }
         response = NextResponse.next({ request });
         for (const { name, value, options } of cookiesToSet) {
-          response.cookies.set(name, value, { ...options, ...sessionCookieOptions() });
+          response.cookies.set(name, value, hardenAuthCookieOptions(name, options));
         }
         for (const [key, value] of Object.entries(headers)) {
           response.headers.set(key, value);

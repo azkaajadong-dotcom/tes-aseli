@@ -86,6 +86,9 @@ const INTEGRITY_ERROR_MAP: Array<{
   { pattern: /reference approver cannot be reassigned/i, build: () => validationError([{ path: "approvedBy", message: "A recorded reference approver cannot be reassigned; reject first to record a new decision" }]) },
   { pattern: /evidence verifier cannot be reassigned/i, build: () => validationError([{ path: "verifiedBy", message: "A recorded evidence verifier cannot be reassigned; reset first to record a new decision" }]) },
   { pattern: /assumption validator cannot be reassigned/i, build: () => validationError([{ path: "validatedBy", message: "A recorded assumption validator cannot be reassigned; reset first to record a new decision" }]) },
+  // Age declaration persistence (migration 0042): recorded values are immutable.
+  { pattern: /age_group cannot be changed once recorded/i, build: () => conflict("Age group cannot be changed once recorded") },
+  { pattern: /guardian_consent cannot be changed once recorded/i, build: () => conflict("Guardian consent cannot be changed once recorded") },
   { pattern: /reference approval must be recorded through the decision workflow/i, build: () => validationError([{ path: "approvedBy", message: "Reference approval must be recorded through the decision endpoint" }]) },
   { pattern: /evidence verification must be recorded through the evidence decision workflow/i, build: () => validationError([{ path: "verificationStatus", message: "Evidence verification must be recorded through the evidence decision endpoint" }]) },
   { pattern: /assumption validation must be recorded through the validation workflow/i, build: () => validationError([{ path: "status", message: "Assumption validation must be recorded through the validation endpoint" }]) },

@@ -52,8 +52,10 @@ import { tintFor } from "@/lib/store/core";
 import type { LineageNodeKind } from "@/lib/store/derive";
 import { BLUEPRINT_SECTIONS } from "@/lib/store/core";
 
+import { safeHttpUrl } from "@/lib/url";
 import type {
   ActivityEntryDto,
+  AgeGroupDto,
   CommentDto,
   ConceptDto,
   DecisionDto,
@@ -139,8 +141,16 @@ export function profileFromMember(member: Pick<ProjectMemberDto, "userId" | "pro
   };
 }
 
-export function userFromAuth(user: { id: string; email: string | null; createdAt: string }, profile: { displayName: string } | null): UserProfile {
+export function userFromAuth(
+  user: { id: string; email: string | null; createdAt: string },
+  profile: {
+    displayName: string;
+    ageGroup?: AgeGroupDto | null;
+    guardianConsent?: { guardianName: string; confirmedAt: string } | null;
+  } | null,
+): UserProfile {
   const name = profile?.displayName ?? (user.email ? user.email.split("@")[0] : "Member");
+  const ageGroup = profile?.ageGroup ?? undefined;
   return {
     id: user.id,
     name,
@@ -149,6 +159,10 @@ export function userFromAuth(user: { id: string; email: string | null; createdAt
     avatarTint: tintFor(user.id),
     skills: [],
     interests: [],
+    ageGroup,
+    guardianConsent: profile?.guardianConsent
+      ? { ...profile.guardianConsent, guardianEmail: "" }
+      : undefined,
     discoverable: false,
     createdAt: user.createdAt,
   };
@@ -293,7 +307,9 @@ export function referenceCreateBody(input: ReferenceInput): {
   return {
     title: input.title.trim(),
     sourceType: sourceTypeFromCategory(input.category),
-    sourceUrl: input.source.url?.trim() || null,
+    // Only http(s) URLs are ever stored/sent (the form validates too, but a
+    // data path like restore or an action call must not bypass it).
+    sourceUrl: safeHttpUrl(input.source.url),
     author: input.source.author?.trim() || null,
     publication: input.source.name?.trim() || null,
     publishedAt: toIsoDateOrNull(input.source.publishedAt),

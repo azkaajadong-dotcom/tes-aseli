@@ -4,10 +4,10 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";
-import { ArrowRight, CircleCheck, Info, LogIn, ShieldCheck, UserPlus } from "lucide-react";
+import { ArrowRight, CircleCheck, Info, LogIn, Mail, ShieldCheck, UserPlus } from "lucide-react";
 import { BrandMark } from "@/components/layout/brand";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -20,8 +20,10 @@ import { Stepper } from "@/components/ui/progress";
 import { TagInput } from "@/components/ui/tag-input";
 import { toast } from "@/components/ui/toast";
 import { ApiError, errorMessage } from "@/lib/api/client";
+import { authApi } from "@/lib/api/endpoints";
+import { sanitizeNextPath } from "@/lib/navigation/safe-redirect";
 import { useAppStore } from "@/lib/store/store";
-import type { AgeGroup, GuardianConsent } from "@/lib/store/types";
+import type { AgeGroup } from "@/lib/store/types";
 
 /* ------------------------------------------------------------------ */
 /* Sign in                                                             */
@@ -36,10 +38,9 @@ function makeSignInSchema(messages: { emailError: string; passwordError: string 
 type SignInValues = z.infer<ReturnType<typeof makeSignInSchema>>;
 
 function safeNext(next: string | null) {
-  // Only allow in-app relative paths.
-  if (!next || !next.startsWith("/") || next.startsWith("//")) return "/dashboard";
-  if (next.startsWith("/sign-in") || next.startsWith("/sign-up")) return "/dashboard";
-  return next;
+  // Only same-origin absolute paths; rejects backslashes, protocol-relative
+  // URLs, encoded separators, external URLs and auth routes (see helper).
+  return sanitizeNextPath(next, "/dashboard");
 }
 
 export function SignInView() {
@@ -50,9 +51,30 @@ export function SignInView() {
   const schema = useMemo(() => makeSignInSchema({ emailError: t("nameError"), passwordError: t("passwordError") }), [t]);
   const form = useForm<SignInValues>({ resolver: zodResolver(schema), mode: "onTouched", defaultValues: { email: "", password: "" } });
   const [formError, setFormError] = useState<"invalid" | "unconfirmed" | "rateLimited" | "unavailable" | null>(null);
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
+  const [resent, setResent] = useState(false);
+
+  const resend = async (email: string) => {
+    if (resending) return;
+    setResending(true);
+    setResent(false);
+    try {
+      await authApi.resendConfirmation({ email });
+      setResent(true);
+      toast.success(t("resendSent"));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 429) setFormError("rateLimited");
+      else toast.error(errorMessage(error));
+    } finally {
+      setResending(false);
+    }
+  };
 
   const onSubmit = form.handleSubmit(async (v) => {
     setFormError(null);
+    setUnconfirmedEmail(null);
+    setResent(false);
     try {
       await signIn(v.email, v.password);
       const name = useAppStore.getState().currentUser?.name ?? v.email.split("@")[0];
@@ -61,8 +83,10 @@ export function SignInView() {
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.status === 401) setFormError("invalid");
-        else if (error.status === 403) setFormError("unconfirmed");
-        else if (error.status === 429) setFormError("rateLimited");
+        else if (error.status === 403) {
+          setFormError("unconfirmed");
+          setUnconfirmedEmail(v.email);
+        } else if (error.status === 429) setFormError("rateLimited");
         else setFormError("unavailable");
       } else {
         setFormError("unavailable");
@@ -83,6 +107,20 @@ export function SignInView() {
       {formError ? (
         <Alert tone="danger" icon={Info} title={t("heading")}>
           {t(formError === "invalid" ? "invalid" : formError === "unconfirmed" ? "unconfirmed" : formError === "rateLimited" ? "rateLimited" : "unavailable")}
+          {formError === "unconfirmed" && unconfirmedEmail ? (
+            <span className="mt-2 block">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                loading={resending}
+                onClick={() => void resend(unconfirmedEmail)}
+                data-testid="resend-confirmation"
+              >
+                {resent ? t("resendSent") : t("resend")}
+              </Button>
+            </span>
+          ) : null}
         </Alert>
       ) : null}
       <form onSubmit={onSubmit} noValidate className="space-y-4">
@@ -92,6 +130,11 @@ export function SignInView() {
         <Field label={t("passwordLabel")} required error={form.formState.errors.password?.message}>
           <Input {...form.register("password")} type="password" autoComplete="current-password" placeholder={t("passwordPlaceholder")} />
         </Field>
+        <div className="flex justify-end">
+          <Link href="/forgot-password" className="text-small font-medium text-brand underline-offset-4 hover:underline" data-testid="forgot-password-link">
+            {t("forgotPassword")}
+          </Link>
+        </div>
         <Button type="submit" fullWidth size="lg" leadingIcon={LogIn} loading={form.formState.isSubmitting}>
           {t("continue")}
         </Button>
@@ -149,8 +192,10 @@ export function SignUpView() {
   const t = useTranslations("Auth.signUp");
   const signUp = useAppStore((s) => s.signUp);
   const [step, setStep] = useState(0);
-  const [formError, setFormError] = useState<"emailTaken" | "weakPassword" | "rateLimited" | "unavailable" | null>(null);
+  const [formError, setFormError] = useState<"weakPassword" | "rateLimited" | "unavailable" | null>(null);
   const [confirmationEmail, setConfirmationEmail] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
+  const [resent, setResent] = useState(false);
   const schema = useMemo(
     () =>
       makeSignUpSchema({
@@ -187,14 +232,23 @@ export function SignUpView() {
   const submit = form.handleSubmit(async (v) => {
     setFormError(null);
     try {
-      // Age group / guardian consent / interests are device-local only and never sent to the server.
-      const result = await signUp(v.email, v.password, v.name);
-      const guardianConsent: GuardianConsent | undefined =
-        v.ageGroup !== "18-plus" ? { guardianName: v.guardianName, guardianEmail: v.guardianEmail, confirmedAt: new Date().toISOString() } : undefined;
+      // The age group and guardian-consent summary are sent to the server and
+      // persisted on the profile (age group is immutable once recorded). The
+      // guardian's email address is sent for form validation only and is never
+      // stored. Interests/discoverable stay device-local.
+      const result = await signUp(
+        v.email,
+        v.password,
+        v.name,
+        v.ageGroup !== "18-plus"
+          ? {
+              ageGroup: v.ageGroup as AgeGroup,
+              guardianConsent: { guardianName: v.guardianName.trim(), guardianEmail: v.guardianEmail.trim(), consent: true },
+            }
+          : { ageGroup: v.ageGroup as AgeGroup },
+      );
       useAppStore.setState((s) => {
         if (s.currentUser) {
-          s.currentUser.ageGroup = v.ageGroup as AgeGroup;
-          s.currentUser.guardianConsent = guardianConsent;
           s.currentUser.interests = v.interests;
           s.currentUser.discoverable = v.ageGroup === "18-plus" ? v.discoverable : false;
           s.users[s.currentUser.id] = s.currentUser;
@@ -208,8 +262,9 @@ export function SignUpView() {
       router.push("/dashboard");
     } catch (error) {
       if (error instanceof ApiError) {
-        if (error.status === 409) setFormError("emailTaken");
-        else if (error.status === 422) setFormError("weakPassword");
+        // Duplicate emails are NOT reported distinctly (anti-enumeration):
+        // the backend answers every registration uniformly.
+        if (error.status === 422) setFormError("weakPassword");
         else if (error.status === 429) setFormError("rateLimited");
         else setFormError("unavailable");
       } else {
@@ -218,6 +273,21 @@ export function SignUpView() {
     }
   });
 
+  const resend = async () => {
+    if (!confirmationEmail || resending) return;
+    setResending(true);
+    setResent(false);
+    try {
+      await authApi.resendConfirmation({ email: confirmationEmail });
+      setResent(true);
+      toast.success(t("confirmationResent"));
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setResending(false);
+    }
+  };
+
   if (confirmationEmail) {
     return (
       <Card padding="lg" className="space-y-5">
@@ -225,7 +295,14 @@ export function SignUpView() {
         <Alert tone="success" icon={CircleCheck} title={t("confirmedTitle")}>
           {t("confirmedBody", { email: confirmationEmail })}
         </Alert>
-        <p className="text-small"><Link href="/sign-in" className="font-semibold text-brand underline-offset-4 hover:underline">{t("signIn")}</Link></p>
+        <p className="text-small text-fg-secondary">{t("confirmationResendHelp")}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="secondary" size="sm" loading={resending} onClick={() => void resend()} data-testid="resend-confirmation">
+            {t("confirmationResend")}
+          </Button>
+          <Link href="/sign-in" className="text-small font-semibold text-brand underline-offset-4 hover:underline">{t("signIn")}</Link>
+        </div>
+        {resent ? <p className="text-small text-fg-secondary" role="status">{t("confirmationResent")}</p> : null}
       </Card>
     );
   }
@@ -239,7 +316,7 @@ export function SignUpView() {
       <Stepper steps={STEPS} current={step} />
       {formError ? (
         <Alert tone="danger" icon={Info} title={t("heading")}>
-          {t(formError === "emailTaken" ? "emailTaken" : formError === "weakPassword" ? "weakPassword" : formError === "rateLimited" ? "rateLimited" : "confirmedTitle")}
+          {t(formError === "weakPassword" ? "weakPassword" : formError === "rateLimited" ? "rateLimited" : "unavailable")}
         </Alert>
       ) : null}
 
@@ -282,7 +359,7 @@ export function SignUpView() {
                 <Field label={t("guardianName")} required error={form.formState.errors.guardianName?.message}>
                   <Input {...form.register("guardianName")} autoComplete="off" />
                 </Field>
-                <Field label={t("guardianEmail")} required error={form.formState.errors.guardianEmail?.message}>
+                <Field label={t("guardianEmail")} required error={form.formState.errors.guardianEmail?.message} description={t("guardianEmailNote")}>
                   <Input {...form.register("guardianEmail")} type="email" autoComplete="off" />
                 </Field>
               </div>
@@ -344,16 +421,273 @@ export function SignUpView() {
 
 export function ForgotPasswordView() {
   const t = useTranslations("Auth.forgot");
+  const [sent, setSent] = useState(false);
+  const [failed, setFailed] = useState<"rateLimited" | "unavailable" | null>(null);
+  const schema = useMemo(
+    () => z.object({ email: z.string().trim().email(t("emailError")).max(254) }),
+    [t],
+  );
+  const form = useForm<{ email: string }>({
+    resolver: zodResolver(schema),
+    mode: "onTouched",
+    defaultValues: { email: "" },
+  });
+
+  const onSubmit = form.handleSubmit(async (v) => {
+    setFailed(null);
+    try {
+      // Uniform answer for any valid email (anti-enumeration): the same screen
+      // is shown whether or not an account exists.
+      await authApi.requestPasswordReset({ email: v.email });
+      setSent(true);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 429) setFailed("rateLimited");
+      else setFailed("unavailable");
+    }
+  });
+
+  if (sent) {
+    return (
+      <Card padding="lg" className="space-y-5">
+        <h2 className="text-h2 text-fg">{t("sentTitle")}</h2>
+        <Alert tone="success" icon={CircleCheck} title={t("sentTitle")}>
+          {t("sentBody")}
+        </Alert>
+        <p className="text-small"><Link href="/sign-in" className="font-semibold text-brand underline-offset-4 hover:underline">{t("backToSignIn")}</Link></p>
+      </Card>
+    );
+  }
+
   return (
     <Card padding="lg" className="space-y-5">
       <div className="space-y-1">
         <h2 className="text-h2 text-fg">{t("heading")}</h2>
         <p className="text-small text-fg-secondary">{t("sub")}</p>
       </div>
-      <Alert tone="info" icon={Info} title={t("alertTitle")}>
-        {t("alertBody")}
-      </Alert>
+      {failed ? (
+        <Alert tone="danger" icon={Info} title={t("failedTitle")}>
+          {t(failed === "rateLimited" ? "failedBody" : "failedBody")}
+        </Alert>
+      ) : null}
+      <form onSubmit={onSubmit} noValidate className="space-y-4">
+        <Field label={t("emailLabel")} required error={form.formState.errors.email?.message}>
+          <Input {...form.register("email")} type="email" autoComplete="email" autoFocus placeholder={t("emailPlaceholder")} />
+        </Field>
+        <Button type="submit" fullWidth size="lg" leadingIcon={Mail} loading={form.formState.isSubmitting}>
+          {t("send")}
+        </Button>
+      </form>
       <p className="text-small"><Link href="/sign-in" className="font-semibold text-brand underline-offset-4 hover:underline">{t("backToSignIn")}</Link></p>
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Email confirmation / recovery link landing (/auth/confirm)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Verifies an emailed link (sign-up confirmation or password recovery) and
+ * establishes the session, then routes to the next step:
+ *  - finished by the backend through the BFF (POST /api/backend/auth/confirm)
+ *  - sign-up confirmation -> /dashboard
+ *  - recovery -> /reset-password (renders <ResetPasswordView />)
+ * The destination is always derived server-side; a `next` query param is only
+ * honoured after sanitizeNextPath.
+ */
+export function ConfirmEmailView() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const t = useTranslations("Auth.confirm");
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const [state, setState] = useState<"processing" | "confirmed" | "recovery" | "invalid">("processing");
+  const [next, setNext] = useState("/dashboard");
+  const ran = useRef(false);
+
+  useEffect(() => {
+    if (ran.current) return;
+    ran.current = true;
+    const code = searchParams.get("code");
+    const tokenHash = searchParams.get("token_hash");
+    const type = searchParams.get("type") ?? undefined;
+    const explicitNext = searchParams.get("next");
+    void (async () => {
+      if (!code && !tokenHash) {
+        setState("invalid");
+        return;
+      }
+      try {
+        const res = await authApi.confirm({
+          ...(code ? { code } : {}),
+          ...(tokenHash ? { token_hash: tokenHash } : {}),
+          ...(tokenHash && type ? { type } : {}),
+        });
+        const target = res.data.recovery ? "/reset-password" : explicitNext ? sanitizeNextPath(explicitNext, res.data.next) : res.data.next;
+        setNext(target);
+        if (res.data.recovery) {
+          setState("recovery");
+        } else {
+          await bootstrap();
+          setState("confirmed");
+        }
+      } catch {
+        setState("invalid");
+      }
+    })();
+  }, [searchParams, bootstrap]);
+
+  if (state === "processing") {
+    return (
+      <Card padding="lg" className="space-y-4">
+        <h2 className="text-h2 text-fg">{t("title")}</h2>
+        <p className="text-small text-fg-secondary" role="status">{t("processing")}</p>
+      </Card>
+    );
+  }
+  if (state === "invalid") {
+    return (
+      <Card padding="lg" className="space-y-5">
+        <h2 className="text-h2 text-fg">{t("invalidTitle")}</h2>
+        <Alert tone="danger" icon={Info} title={t("invalidTitle")}>{t("invalidBody")}</Alert>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/forgot-password" className="text-small font-semibold text-brand underline-offset-4 hover:underline">{t("resetLink")}</Link>
+          <Link href="/sign-in" className="text-small font-semibold text-brand underline-offset-4 hover:underline">{t("toSignIn")}</Link>
+        </div>
+      </Card>
+    );
+  }
+  return (
+    <Card padding="lg" className="space-y-5">
+      <h2 className="text-h2 text-fg">{t("successTitle")}</h2>
+      <Alert tone="success" icon={CircleCheck} title={t("successTitle")}>{t("successBody")}</Alert>
+      <Button type="button" size="lg" trailingIcon={ArrowRight} onClick={() => router.replace(next)}>
+        {t("continue")}
+      </Button>
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Choose a new password (/reset-password)                             */
+/* ------------------------------------------------------------------ */
+
+export function ResetPasswordView() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const t = useTranslations("Auth.reset");
+  const [state, setState] = useState<"checking" | "form" | "invalid" | "done">("checking");
+  const [failed, setFailed] = useState<"rateLimited" | "weak" | "unavailable" | null>(null);
+  const ran = useRef(false);
+  const schema = useMemo(
+    () =>
+      z
+        .object({ password: z.string().min(8, t("passwordError")).max(72), confirm: z.string() })
+        .refine((v) => v.password === v.confirm, { path: ["confirm"], message: t("confirmError") }),
+    [t],
+  );
+  const form = useForm<{ password: string; confirm: string }>({
+    resolver: zodResolver(schema),
+    mode: "onTouched",
+    defaultValues: { password: "", confirm: "" },
+  });
+
+  // The recovery link may land here directly (token_hash template) or after
+  // /auth/confirm has already exchanged the code (session cookies set).
+  useEffect(() => {
+    if (ran.current) return;
+    ran.current = true;
+    const code = searchParams.get("code");
+    const tokenHash = searchParams.get("token_hash");
+    const type = searchParams.get("type") ?? "recovery";
+    void (async () => {
+      if (code || tokenHash) {
+        try {
+          await authApi.confirm({
+            ...(code ? { code } : {}),
+            ...(tokenHash ? { token_hash: tokenHash } : {}),
+            ...(tokenHash ? { type } : {}),
+          });
+        } catch {
+          setState("invalid");
+          return;
+        }
+      }
+      try {
+        // A recovery session must exist before the password can be changed.
+        const me = await authApi.me();
+        setState(me.data.user ? "form" : "invalid");
+      } catch {
+        setState("invalid");
+      }
+    })();
+  }, [searchParams]);
+
+  const onSubmit = form.handleSubmit(async (v) => {
+    setFailed(null);
+    try {
+      await authApi.updatePassword({ password: v.password });
+      setState("done");
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.status === 422) setFailed("weak");
+        else if (error.status === 429) setFailed("rateLimited");
+        else if (error.status === 401) setState("invalid");
+        else setFailed("unavailable");
+      } else setFailed("unavailable");
+    }
+  });
+
+  if (state === "checking") {
+    return (
+      <Card padding="lg" className="space-y-4">
+        <h2 className="text-h2 text-fg">{t("title")}</h2>
+        <p className="text-small text-fg-secondary" role="status">{t("checking")}</p>
+      </Card>
+    );
+  }
+  if (state === "invalid") {
+    return (
+      <Card padding="lg" className="space-y-5">
+        <h2 className="text-h2 text-fg">{t("invalidTitle")}</h2>
+        <Alert tone="danger" icon={Info} title={t("invalidTitle")}>{t("invalidBody")}</Alert>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/forgot-password" className="text-small font-semibold text-brand underline-offset-4 hover:underline">{t("requestNew")}</Link>
+          <Link href="/sign-in" className="text-small font-semibold text-brand underline-offset-4 hover:underline">{t("toSignIn")}</Link>
+        </div>
+      </Card>
+    );
+  }
+  if (state === "done") {
+    return (
+      <Card padding="lg" className="space-y-5">
+        <h2 className="text-h2 text-fg">{t("successTitle")}</h2>
+        <Alert tone="success" icon={CircleCheck} title={t("successTitle")}>{t("successBody")}</Alert>
+        <Button type="button" size="lg" onClick={() => router.replace("/sign-in")}>{t("toSignIn")}</Button>
+      </Card>
+    );
+  }
+  return (
+    <Card padding="lg" className="space-y-5">
+      <div className="space-y-1">
+        <h2 className="text-h2 text-fg">{t("title")}</h2>
+        <p className="text-small text-fg-secondary">{t("sub")}</p>
+      </div>
+      {failed ? (
+        <Alert tone="danger" icon={Info} title={t("failedTitle")}>
+          {failed === "weak" ? t("passwordError") : failed === "rateLimited" ? t("failedBody") : t("failedBody")}
+        </Alert>
+      ) : null}
+      <form onSubmit={onSubmit} noValidate className="space-y-4">
+        <Field label={t("passwordLabel")} required error={form.formState.errors.password?.message}>
+          <Input {...form.register("password")} type="password" autoComplete="new-password" autoFocus />
+        </Field>
+        <Field label={t("confirmLabel")} required error={form.formState.errors.confirm?.message}>
+          <Input {...form.register("confirm")} type="password" autoComplete="new-password" />
+        </Field>
+        <Button type="submit" fullWidth size="lg" loading={form.formState.isSubmitting}>
+          {t("submit")}
+        </Button>
+      </form>
     </Card>
   );
 }

@@ -7,6 +7,7 @@ import { executePagedQuery } from "@/lib/api/paged-query";
 import type {
   ElementTransformationRun,
   ReferenceDiscoveryRun,
+  ReferenceDiscoveryRunSummary,
   ReferenceExtraction,
   ReferenceSuggestion,
 } from "@/types/reference-intelligence";
@@ -256,7 +257,13 @@ export async function findReferenceDiscoveryRunById(
 export async function listReferenceSuggestions(
   supabase: AppSupabaseClient,
   projectId: string,
-  query: { page: number; pageSize: number; order: "asc" | "desc"; ideaId?: string },
+  query: {
+    page: number;
+    pageSize: number;
+    order: "asc" | "desc";
+    ideaId?: string;
+    discoveryRunId?: string;
+  },
 ): Promise<{ suggestions: ReferenceSuggestion[]; total: number }> {
   let request = supabase
     .from("reference_suggestions")
@@ -264,6 +271,7 @@ export async function listReferenceSuggestions(
     .eq("project_id", projectId);
 
   if (query.ideaId) request = request.eq("idea_id", query.ideaId);
+  if (query.discoveryRunId) request = request.eq("discovery_run_id", query.discoveryRunId);
 
   const { rows, total } = await executePagedQuery<Tables<"reference_suggestions">>(
     request.order("created_at", { ascending: query.order === "asc" }),
@@ -272,6 +280,80 @@ export async function listReferenceSuggestions(
     "reference_suggestions.list",
   );
   return { suggestions: rows.map(mapSuggestion), total };
+}
+
+/** Keyset-paginated per-run suggestion counts (newest run first). */
+export async function listReferenceDiscoveryRunSummaries(
+  supabase: AppSupabaseClient,
+  projectId: string,
+  query: {
+    limit: number;
+    order: "asc" | "desc";
+    cursor?: { createdAt: string; id: string };
+  },
+): Promise<{ runs: ReferenceDiscoveryRunSummary[]; hasMore: boolean }> {
+  const ascending = query.order === "asc";
+  let request = supabase
+    .from("reference_discovery_runs")
+    .select(DISCOVERY_RUN_COLUMNS)
+    .eq("project_id", projectId);
+
+  if (query.cursor) {
+    // Keyset pagination over (created_at, id) so runs recorded in the same
+    // transaction (equal created_at) are still paged exactly once.
+    const op = ascending ? "gt" : "lt";
+    request = request.or(
+      `created_at.${op}.${query.cursor.createdAt},and(created_at.eq.${query.cursor.createdAt},id.${op}.${query.cursor.id})`,
+    );
+  }
+
+  const { data, error } = await request
+    .order("created_at", { ascending })
+    .order("id", { ascending })
+    .limit(query.limit + 1);
+  if (error) throw databaseError("reference_discovery_runs.list", error);
+
+  const rows = ((data ?? []) as Tables<"reference_discovery_runs">[]).map(mapDiscoveryRun);
+  const hasMore = rows.length > query.limit;
+  const pageRows = hasMore ? rows.slice(0, query.limit) : rows;
+
+  // One grouped count query for the returned runs (no per-run round trip).
+  const counts = new Map<string, number>();
+  if (pageRows.length > 0) {
+    const { data: countRows, error: countError } = await supabase
+      .from("reference_suggestions")
+      .select("discovery_run_id")
+      .eq("project_id", projectId)
+      .in(
+        "discovery_run_id",
+        pageRows.map((row) => row.id),
+      );
+    if (countError) throw databaseError("reference_suggestions.count_by_run", countError);
+    for (const row of (countRows ?? []) as Array<{ discovery_run_id: string }>) {
+      counts.set(row.discovery_run_id, (counts.get(row.discovery_run_id) ?? 0) + 1);
+    }
+  }
+
+  return {
+    runs: pageRows.map((run) => {
+      const snapshot = run.inputSnapshot;
+      return {
+        id: run.id,
+        ideaId: run.ideaId,
+        discoveryRunId: run.id,
+        createdAt: run.createdAt,
+        searchKeywords: Array.isArray(snapshot.searchKeywords)
+          ? (snapshot.searchKeywords as string[])
+          : [],
+        instructions:
+          typeof snapshot.instructions === "string" ? snapshot.instructions : null,
+        requestedCount:
+          typeof snapshot.count === "number" ? snapshot.count : null,
+        suggestionCount: counts.get(run.id) ?? 0,
+      };
+    }),
+    hasMore,
+  };
 }
 
 export async function findReferenceSuggestionsByIds(

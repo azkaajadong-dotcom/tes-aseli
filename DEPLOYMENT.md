@@ -131,8 +131,8 @@ Environment Variables (Production):
 | `KARSAVENA_BACKEND_URL` | `https://<backend-production-url>` |
 
 Preview: `KARSAVENA_BACKEND_URL` → backend preview/staging URL (never the
-production database). Do **not** set `KARSAVENA_ENABLE_DEV_SEED` on Production
-or Preview.
+production database). There is no `KARSAVENA_ENABLE_DEV_SEED` flag: the
+`/dev/seed` route was removed and must return 404 in production.
 
 Deploy. Verify:
 ```bash

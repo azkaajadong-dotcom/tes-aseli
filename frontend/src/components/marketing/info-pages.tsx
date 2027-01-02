@@ -98,11 +98,25 @@ export async function FaqPage() {
 /* Contact                                                             */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Operational support address. Configured via NEXT_PUBLIC_CONTACT_EMAIL (a
+ * real, monitored mailbox) — when unset the page falls back to a clearly
+ * labelled placeholder instead of presenting an unroutable address as real.
+ */
+function contactAddress(): { address: string; placeholder: boolean } {
+  const configured = (process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "").trim();
+  if (configured && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configured) && !configured.toLowerCase().endsWith(".example")) {
+    return { address: configured, placeholder: false };
+  }
+  return { address: "hello@karsavena.example", placeholder: true };
+}
+
 export async function ContactPage() {
   const t = await getTranslations("MarketingInfo.contact");
-  const address = "hello@karsavena.example";
-  // Split the sentence around the placeholder token so the address can be styled.
-  const [before, after] = t("emailText", { address: "\u0000" }).split("\u0000");
+  const { address, placeholder } = contactAddress();
+  const emailKey = placeholder ? "emailText" : "emailTextLive";
+  // Split the sentence around the address token so it can be styled.
+  const [before, after] = t(emailKey, { address: "\u0000" }).split("\u0000");
   return (
     <MarketingPageShell title={t("title")} intro={t("intro")} above={<Badge tone="brand">{t("badge")}</Badge>}>
       <div className="grid gap-6 md:grid-cols-2">

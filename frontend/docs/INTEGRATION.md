@@ -70,9 +70,9 @@ cd frontend && npm install && npm run dev -- --port 3000
 ```
 
 Open `http://localhost:3000`. Sign up with an email and password (the backend
-creates the Supabase user and session). The dev helper `/dev/seed` signs in a
-dedicated test account (`e2e@karsavena.test`) and creates a starter project —
-it is a test helper and is not linked from the product UI.
+creates the Supabase user and session). There is no `/dev/seed` helper: E2E
+tests register their own throwaway accounts through the public API
+(`e2e/helpers.ts`), and no test credentials are bundled in client code.
 
 AI features require `NEXROUTER_API_KEY` and model configuration in the backend
 environment (`backend/.env.local`, see `.env.example`). Without credentials the

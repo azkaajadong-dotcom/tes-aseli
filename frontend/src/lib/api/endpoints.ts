@@ -14,8 +14,11 @@ import type {
   AnyAnalysisRunDto,
   AssumptionDto,
   AssistantAnswerResultDto,
+  AccountDeletionImpactDto,
+  AgeGroupDto,
   AssistantQueryDto,
   BlueprintDto,
+  ConfirmAuthResultDto,
   BranchCreationResultDto,
   CommentDto,
   CompareEvaluationsResultDto,
@@ -52,6 +55,7 @@ import type {
   ProjectRole,
   ProjectWithRoleDto,
   ProposeTransformationResultDto,
+  ReferenceDiscoveryRunListDto,
   ReferenceDto,
   ReferenceExtractionDto,
   ReferenceSuggestionDto,
@@ -66,15 +70,40 @@ type ListParams = Record<string, QueryValue>;
 /* Auth                                                                */
 /* ------------------------------------------------------------------ */
 
+export interface RegisterBody {
+  email: string;
+  password: string;
+  displayName?: string;
+  ageGroup?: AgeGroupDto;
+  guardianConsent?: { guardianName: string; guardianEmail: string; consent: true };
+}
+
 export const authApi = {
   me: () => apiFetch<MeDto>("/auth/me", { notifyUnauthenticated: false }),
   login: (body: { email: string; password: string }) =>
     apiFetch<LoginResultDto>("/auth/login", { method: "POST", body, notifyUnauthenticated: false }),
-  register: (body: { email: string; password: string; displayName?: string }) =>
+  register: (body: RegisterBody) =>
     apiFetch<RegisterResultDto>("/auth/register", { method: "POST", body, notifyUnauthenticated: false }),
   logout: () => apiFetch<void>("/auth/logout", { method: "POST", body: {}, notifyUnauthenticated: false }),
-  updateProfile: (body: { displayName?: string; avatarUrl?: string | null }) =>
+  updateProfile: (body: { displayName?: string; avatarUrl?: string | null; ageGroup?: AgeGroupDto }) =>
     apiFetch<ProfileDto>("/auth/profile", { method: "PATCH", body }),
+  /** Complete an emailed confirmation / recovery link (sets the session cookies). */
+  confirm: (body: { code?: string; token_hash?: string; type?: string }) =>
+    apiFetch<ConfirmAuthResultDto>("/auth/confirm", { method: "POST", body, notifyUnauthenticated: false }),
+  /** Re-send the sign-up confirmation email (uniform answer, anti-enumeration). */
+  resendConfirmation: (body: { email: string }) =>
+    apiFetch<{ ok: boolean }>("/auth/resend", { method: "POST", body, notifyUnauthenticated: false }),
+  /** Request a password-reset email (uniform answer, anti-enumeration). */
+  requestPasswordReset: (body: { email: string }) =>
+    apiFetch<{ ok: boolean }>("/auth/forgot-password", { method: "POST", body, notifyUnauthenticated: false }),
+  /** Set a new password for the verified recovery / signed-in session. */
+  updatePassword: (body: { password: string }) =>
+    apiFetch<void>("/auth/update-password", { method: "POST", body }),
+  /** What deleting the signed-in account will remove or leave behind. */
+  deletionImpact: () => apiFetch<AccountDeletionImpactDto>("/auth/deletion-impact"),
+  /** Delete the signed-in account after re-authenticating with the password. */
+  deleteAccount: (body: { password: string; confirmOwnedProjects?: boolean }) =>
+    apiFetch<void>("/auth/delete-account", { method: "POST", body, notifyUnauthenticated: false }),
 };
 
 /* ------------------------------------------------------------------ */
@@ -172,6 +201,8 @@ export const referencesApi = {
   ) => postWithIdempotency<DiscoverReferencesResultDto>(`/projects/${projectId}/references/discover`, body, key),
   discoveryHistory: (projectId: string, params: ListParams = {}) =>
     apiFetch<ReferenceSuggestionDto[]>(`/projects/${projectId}/references/discover${queryString(params)}`),
+  discoveryRuns: (projectId: string, params: ListParams = {}) =>
+    apiFetch<ReferenceDiscoveryRunListDto>(`/projects/${projectId}/references/discover/runs${queryString(params)}`),
   extractions: (referenceId: string, params: ListParams = {}) =>
     apiFetch<ReferenceExtractionDto[]>(`/references/${referenceId}/extractions${queryString(params)}`),
   extract: (referenceId: string, body: { referenceText?: string; ideaId?: string }, key?: string) =>

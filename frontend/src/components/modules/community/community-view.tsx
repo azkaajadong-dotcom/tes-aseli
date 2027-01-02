@@ -271,6 +271,7 @@ export function CommunityView() {
   const searchParams = useSearchParams();
   const entries = useAppStore((s) => s.community);
   const projects = useAppStore((s) => s.projects);
+  const roles = useAppStore((s) => s.roles);
   const users = useUsers();
   const session = useSession();
 
@@ -286,7 +287,13 @@ export function CommunityView() {
   const me = session?.userId;
   const visible = entries.filter((e) => e.status === "published" && !(me && e.reports.some((r) => r.reporterId === me && r.status === "open")));
   const myReports = entries.flatMap((e) => e.reports.filter((r) => r.reporterId === me).map((r) => ({ e, r })));
-  const myProjects = projects.filter((p) => p.members.some((m) => m.userId === me && (m.role === "owner" || m.role === "admin")));
+  // The project list only carries the caller's role (members are loaded with
+  // the project aggregate), so ownership/admin is read from the role map too.
+  const myProjects = projects.filter(
+    (p) =>
+      p.members.some((m) => m.userId === me && (m.role === "owner" || m.role === "admin")) ||
+      (me !== undefined && (roles[p.id] === "owner" || roles[p.id] === "admin")),
+  );
   const sharedIds = new Set(entries.filter((e) => e.status === "published" && e.projectId).map((e) => e.projectId));
 
   const allTags = useMemo(() => {

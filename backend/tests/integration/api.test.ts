@@ -90,14 +90,30 @@ describeApi("Phase 3A API end-to-end (auth, profile, projects, members)", () => 
       expect(me.body.data.profile.displayName).toBe("Reg User");
     });
 
-    it("rejects duplicate registration with 409 and weak input with 422", async () => {
+    it("answers duplicate registration uniformly (anti-enumeration) and rejects weak input with 422", async () => {
       const session = await registerUser("dup");
-      const duplicate = await api<{ error: { code: string } }>(new CookieJar(), "POST", "/api/auth/register", {
-        email: session.email,
-        password,
+      const duplicate = await api<{ data: { user: unknown; requiresEmailConfirmation: boolean; sessionEstablished: boolean } }>(
+        new CookieJar(),
+        "POST",
+        "/api/auth/register",
+        { email: session.email, password },
+      );
+      // No 409 and no user id / createdAt: an existing email looks exactly like a new signup.
+      expect(duplicate.status).toBe(201);
+      expect(duplicate.body.data).toEqual({
+        user: null,
+        requiresEmailConfirmation: true,
+        sessionEstablished: false,
       });
-      expect(duplicate.status).toBe(409);
-      expect(duplicate.body.error.code).toBe("CONFLICT");
+      // No SESSION cookie is established for the duplicate attempt (a PKCE
+      // verifier cookie may exist, but no auth-token session cookie).
+      const jar = new CookieJar();
+      await api(jar, "POST", "/api/auth/register", { email: session.email, password });
+      const sessionCookie = jar
+        .header()
+        .split("; ")
+        .find((c) => /^sb-[^=]*-auth-token(?:\.\d+)?=/.test(c) && !c.includes("code-verifier"));
+      expect(sessionCookie).toBeUndefined();
 
       const invalid = await api<{ error: { code: string } }>(new CookieJar(), "POST", "/api/auth/register", {
         email: "not-an-email",

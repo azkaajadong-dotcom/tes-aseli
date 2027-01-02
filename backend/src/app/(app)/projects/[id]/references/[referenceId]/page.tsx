@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { safeHttpUrl } from "@/lib/url";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, OriginBadge, PageHeader, Textarea } from "@/components/ui";
@@ -165,12 +166,12 @@ export default function ReferenceDetailPage() {
           <div className="sm:col-span-2">
             <dt className="font-medium">Source URL</dt>
             <dd>
-              {reference.sourceUrl ? (
-                <a href={reference.sourceUrl} target="_blank" rel="noreferrer noopener" className="text-sky-700 underline dark:text-sky-300">
+              {safeHttpUrl(reference.sourceUrl) ? (
+                <a href={safeHttpUrl(reference.sourceUrl)!} target="_blank" rel="noreferrer noopener" className="text-sky-700 underline dark:text-sky-300">
                   {reference.sourceUrl}
                 </a>
               ) : (
-                "Not recorded"
+                (reference.sourceUrl ?? "Not recorded")
               )}
             </dd>
           </div>

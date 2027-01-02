@@ -3,6 +3,7 @@ import type { User } from "@supabase/supabase-js";
 import type { AppSupabaseClient } from "@/lib/supabase/server";
 import { requireProjectPermission } from "@/lib/auth/authorization";
 import { AppError, conflict, notFound, validationError } from "@/lib/errors/app-error";
+import { logger } from "@/lib/security/logger";
 import { translateIntegrityError } from "@/lib/errors/database";
 import { getAiLimits } from "@/lib/nexrouter/config";
 import { buildUntrustedDataBlock } from "@/lib/nexrouter/prompt-safety";
@@ -28,6 +29,7 @@ import {
   findReferenceExtractionById,
   findReferenceSuggestionsByIds,
   listElementTransformationRuns,
+  listReferenceDiscoveryRunSummaries,
   listReferenceExtractions,
   listReferenceSuggestions,
   persistElementTransformationRun,
@@ -43,6 +45,7 @@ import {
 import type {
   DiscoverReferencesBody,
   ExtractElementsBody,
+  ListReferenceDiscoveryRunsQuery,
   ListReferenceExtractionsQuery,
   ListReferenceSuggestionsQuery,
   ListTransformationRunsQuery,
@@ -53,6 +56,7 @@ import type {
   ElementTransformationRunListResult,
   ExtractElementsResult,
   ProposeTransformationResult,
+  ReferenceDiscoveryRunListResult,
   ReferenceExtractionListResult,
   ReferenceSuggestionListResult,
 } from "@/types/reference-intelligence";
@@ -382,6 +386,7 @@ export async function discoverReferences(
     searchKeywords: input.searchKeywords ?? [],
     industry: input.industry ?? null,
     desiredReferenceType: input.desiredReferenceType ?? null,
+    instructions: input.instructions ?? null,
     count: input.count,
   };
   const requestHash = hashRequestPayload({
@@ -421,11 +426,31 @@ export async function discoverReferences(
 
     const bounded = referenceDiscoveryOutputSchema.safeParse(result.data);
     if (!bounded.success) {
+      logger.warn("AI reference discovery failed bounded validation", {
+        issues: bounded.error.issues.slice(0, 20).map((issue) => ({
+          path: issue.path.join("."),
+          code: issue.code,
+          message: issue.message,
+        })),
+      });
       throw new AppError(
         "AI_INVALID_OUTPUT",
         "AI reference discovery did not match the expected format",
       );
     }
+
+    // The model may return more leads than requested; persist and return at
+    // most `count` so the response count always matches the visible results
+    // (and the stored `output` mirrors exactly what was persisted).
+    const requested = input.count;
+    const suggestionsToPersist =
+      requested !== undefined && bounded.data.suggestions.length > requested
+        ? bounded.data.suggestions.slice(0, requested)
+        : bounded.data.suggestions;
+    const outputToPersist =
+      suggestionsToPersist.length === bounded.data.suggestions.length
+        ? bounded.data
+        : { ...bounded.data, suggestions: suggestionsToPersist };
 
     let persisted: { runId: string; suggestionIds: string[] };
     try {
@@ -438,8 +463,8 @@ export async function discoverReferences(
         requestGroupId: result.requestGroupId,
         corrected: result.corrected,
         inputSnapshot,
-        output: bounded.data,
-        suggestions: bounded.data.suggestions,
+        output: outputToPersist,
+        suggestions: suggestionsToPersist,
       });
     } catch (persistError) {
       throw translateIntegrityError(persistError);
@@ -487,6 +512,29 @@ export async function listReferenceSuggestionsForProject(
 ): Promise<ReferenceSuggestionListResult> {
   await requireProjectPermission(supabase, user, projectId, "content:read");
   return listReferenceSuggestions(supabase, projectId, query);
+}
+
+/**
+ * List stored discovery runs for a project (newest first) with their per-run
+ * suggestion counts, so the UI can scope its results to the latest run while
+ * the full immutable history stays available.
+ */
+export async function listReferenceDiscoveryRunsForProject(
+  supabase: AppSupabaseClient,
+  user: User,
+  projectId: string,
+  query: ListReferenceDiscoveryRunsQuery,
+): Promise<ReferenceDiscoveryRunListResult> {
+  await requireProjectPermission(supabase, user, projectId, "content:read");
+  const cursor =
+    query.before && query.beforeId
+      ? { createdAt: query.before, id: query.beforeId }
+      : undefined;
+  return listReferenceDiscoveryRunSummaries(supabase, projectId, {
+    limit: query.limit,
+    order: query.order,
+    cursor,
+  });
 }
 
 // ---------------------------------------------------------------------------

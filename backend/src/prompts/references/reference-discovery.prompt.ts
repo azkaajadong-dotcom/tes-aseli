@@ -17,10 +17,30 @@ import type { PromptDefinition } from "@/prompts/types";
  * applied afterwards before persistence.
  */
 
+/**
+ * Maximum length of the `sourceType` label. The database
+ * (reference_suggestions.source_type) and the bounded output schema both
+ * enforce 1..60 characters.
+ *
+ * The provider JSON schema must stay strict-mode safe (no minLength/maxLength
+ * keywords), so the length rules are expressed as a `.refine()` here: Zod
+ * still rejects an over-long label during parse/validation (triggering the
+ * correction retry), while `z.toJSONSchema()` emits a plain `{"type":"string"}`
+ * for the provider.
+ */
+export const REFERENCE_DISCOVERY_SOURCE_TYPE_MAX = 60;
+
 const discoverySuggestionSchema = z
   .object({
     title: z.string(),
-    sourceType: z.string(),
+    sourceType: z
+      .string()
+      .refine(
+        (value) => value.trim().length >= 1 && value.trim().length <= REFERENCE_DISCOVERY_SOURCE_TYPE_MAX,
+        {
+          message: `sourceType must be 1-${REFERENCE_DISCOVERY_SOURCE_TYPE_MAX} characters`,
+        },
+      ),
     relevanceExplanation: z.string(),
     searchKeywords: z.array(z.string()),
     whatToLookFor: z.string(),

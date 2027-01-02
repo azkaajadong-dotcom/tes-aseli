@@ -37,6 +37,7 @@ import { useCan, useSession, useUsers } from "@/lib/store/hooks";
 import { useAppStore } from "@/lib/store/store";
 import type { ElementKind, ExtractedElement, ID, Reference } from "@/lib/store/types";
 import { cn, formatDate } from "@/lib/utils";
+import { safeHttpUrl } from "@/lib/url";
 
 const KIND_OPTIONS = (Object.keys(ELEMENT_KIND) as ElementKind[]).map((k) => ({
   value: k,
@@ -83,8 +84,8 @@ function SourceBlock({ reference }: { reference: Reference }) {
           <div className="flex justify-between gap-4 border-t border-border pt-2 pb-1">
             <dt className="text-fg-secondary">{t("url")}</dt>
             <dd className="min-w-0 text-right">
-              {s.url ? (
-                <a href={s.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 break-all font-medium text-brand underline-offset-4 hover:underline">
+              {safeHttpUrl(s.url) ? (
+                <a href={safeHttpUrl(s.url)!} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 break-all font-medium text-brand underline-offset-4 hover:underline">
                   {host}
                   <ExternalLink className="size-3.5 shrink-0" aria-hidden />
                   <span className="sr-only">{t("opensNewTab")}</span>

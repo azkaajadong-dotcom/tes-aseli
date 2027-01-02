@@ -17,6 +17,11 @@ import { getPublicEnv } from "@/lib/env/public";
 const serverEnvSchema = z.object({
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
 
+  // Public origin of the web app used to build emailed confirmation/reset
+  // links (never read from request input). Optional locally; required in
+  // production (enforced by getSiteOrigin()).
+  KARSAVENA_SITE_URL: z.url().optional(),
+
   // --- NexRouter (Phase 4A) -----------------------------------------------
   NEXROUTER_API_KEY: z.string().min(1).optional(),
   // Optional JSON array of operator-configured provider accounts:
@@ -107,6 +112,7 @@ let cachedEnv: ServerEnv | null = null;
 
 const SERVER_ENV_KEYS = [
   "SUPABASE_SERVICE_ROLE_KEY",
+  "KARSAVENA_SITE_URL",
   "NEXROUTER_API_KEY",
   "NEXROUTER_ACCOUNTS",
   "NEXROUTER_BASE_URL",

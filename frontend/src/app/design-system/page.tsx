@@ -10,6 +10,9 @@ import { TopBar } from "./_components/top-bar";
 export const metadata: Metadata = {
   title: "Design system",
   description: "KARSAVENA design tokens, typography, spacing, motion, iconography and every UI component, rendered live in both themes.",
+  // Internal style guide: keep it out of search indexes (noindex is not access
+  // control — the page contains no private data, only design tokens).
+  robots: { index: false, follow: false },
 };
 
 /**

@@ -154,6 +154,9 @@ export async function startApiServer(
         NEXT_PUBLIC_SUPABASE_URL: SUPABASE_URL,
         NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE_KEY,
         NODE_ENV: "production",
+        // Public origin for emailed confirmation/reset links. The built server
+        // runs in production mode, where KARSAVENA_SITE_URL is required.
+        KARSAVENA_SITE_URL: process.env.KARSAVENA_SITE_URL ?? "http://127.0.0.1:3000",
         ...extraEnv,
       },
       stdio: options.stdio ?? "ignore",

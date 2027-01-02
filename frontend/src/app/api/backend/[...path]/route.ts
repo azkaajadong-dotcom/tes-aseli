@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ALLOWED_BACKEND_ROOTS } from "@/lib/api/backend-roots";
 
 /**
  * Backend-for-Frontend (BFF) proxy.
@@ -25,23 +26,7 @@ function hintCookieSuffix(): string {
   return process.env.NODE_ENV === "production" ? "; Secure" : "";
 }
 
-/** First path segment of backend API routes (kept in sync with backend/src/app/api). */
-const ALLOWED_ROOTS = new Set([
-  "auth",
-  "projects",
-  "ideas",
-  "analyses",
-  "references",
-  "elements",
-  "concepts",
-  "decisions",
-  "evaluations",
-  "evaluation-criteria",
-  "evidence",
-  "assumptions",
-  "blueprints",
-  "comments",
-]);
+const ALLOWED_ROOTS = new Set(ALLOWED_BACKEND_ROOTS);
 
 const FORWARDED_REQUEST_HEADERS = [
   "accept",
@@ -55,6 +40,7 @@ const FORWARDED_RESPONSE_HEADERS = [
   "cache-control",
   "retry-after",
   "x-request-id",
+  "allow",
 ] as const;
 
 function backendBaseUrl(): string | null {
@@ -86,10 +72,10 @@ function clientIpForUpstream(request: Request): string | null {
   return forwarded?.split(",")[0]?.trim() || null;
 }
 
-function jsonError(status: number, code: string, message: string): NextResponse {
+function jsonError(status: number, code: string, message: string, extraHeaders?: Record<string, string>): NextResponse {
   return NextResponse.json(
     { error: { code, message } },
-    { status, headers: { "Cache-Control": "private, no-store" } },
+    { status, headers: { "Cache-Control": "private, no-store", ...(extraHeaders ?? {}) } },
   );
 }
 
@@ -115,8 +101,21 @@ function buildUpstreamPath(segments: string[]): string | null {
 
 async function proxy(request: Request, context: { params: Promise<{ path: string[] }> }): Promise<NextResponse> {
   const method = request.method.toUpperCase();
+  if (method === "OPTIONS") {
+    // Keep Next's automatic OPTIONS semantics: 204 with the Allow header.
+    return new NextResponse(null, {
+      status: 204,
+      headers: {
+        Allow: [...ALLOWED_METHODS].join(", "),
+        "Cache-Control": "private, no-store",
+      },
+    });
+  }
   if (!ALLOWED_METHODS.has(method)) {
-    return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
+    // 405 responses must advertise the supported methods (RFC 9110).
+    return jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed", {
+      Allow: [...ALLOWED_METHODS].join(", "),
+    });
   }
 
   const base = backendBaseUrl();
@@ -197,8 +196,17 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
     } else if (status === 401) {
       responseHeaders.append("set-cookie", `${SESSION_HINT_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${hintCookieSuffix()}`);
     }
-  } else if ((authPath === "/api/auth/login" || authPath === "/api/auth/register") && status < 300 && hadSessionCookie) {
+  } else if (
+    (authPath === "/api/auth/login" ||
+      authPath === "/api/auth/register" ||
+      authPath === "/api/auth/confirm") &&
+    status < 300 &&
+    hadSessionCookie
+  ) {
     responseHeaders.append("set-cookie", `${SESSION_HINT_COOKIE}=1; Path=/; Max-Age=${SESSION_HINT_MAX_AGE}; SameSite=Lax${hintCookieSuffix()}`);
+  } else if (authPath === "/api/auth/update-password" && status < 300) {
+    // Changing the password revokes every session; drop the hint cookie too.
+    responseHeaders.append("set-cookie", `${SESSION_HINT_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${hintCookieSuffix()}`);
   }
 
   if (status === 204 || status === 205 || status === 304) {
@@ -213,3 +221,10 @@ export const GET = proxy;
 export const POST = proxy;
 export const PATCH = proxy;
 export const DELETE = proxy;
+/**
+ * PUT / OPTIONS / HEAD are not proxied methods. They are exported (instead of
+ * letting Next answer with its bare 405) so the response is the JSON error
+ * envelope with an Allow header, like every other BFF error.
+ */
+export const PUT = proxy;
+export const OPTIONS = proxy;

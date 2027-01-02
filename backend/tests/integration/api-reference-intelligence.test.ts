@@ -678,6 +678,126 @@ describeApi("Phase 4C API end-to-end — reference intelligence", () => {
     expect(mock.requests).toHaveLength(1);
   });
 
+  it("keeps sequential discovery runs separate: run-scoped listing, latest-run summaries, requested count cap and recorded search direction", async () => {
+    const owner = await registerUser("ri-disc-runs-owner");
+    const projectId = await createProject(owner);
+
+    // Run 1: two leads, with a specific search direction.
+    mock.setHandler(() => ({ content: validReferenceDiscoveryJson() }));
+    const run1 = await discover(owner, projectId, {
+      body: { count: 2, instructions: "Search direction: stick ps/pc" },
+    });
+    expect(run1.status).toBe(201);
+    expect(run1.body.data.suggestions).toHaveLength(2);
+    const run1Id = run1.body.data.runId;
+
+    // Run 2: a different topic (3 leads returned by the model, but count = 1).
+    mock.setHandler(() => ({
+      content: validReferenceDiscoveryJson({
+        searchKeywords: ["traditional craft"],
+        suggestions: [
+          {
+            title: "Craft ethnographies",
+            sourceType: "academic",
+            relevanceExplanation: "Craft practice context.",
+            searchKeywords: ["craft ethnography"],
+            whatToLookFor: "Practice descriptions.",
+            verificationSteps: ["Confirm the publication exists in a library index"],
+          },
+          {
+            title: "Craft museum catalogues",
+            sourceType: "museum catalogue",
+            relevanceExplanation: "Catalogue of craft objects.",
+            searchKeywords: ["craft museum"],
+            whatToLookFor: "Object descriptions.",
+            verificationSteps: ["Verify the museum catalogue entry"],
+          },
+          {
+            title: "Regional craft inventories",
+            sourceType: "government register",
+            relevanceExplanation: "Inventory of local crafts.",
+            searchKeywords: ["craft inventory"],
+            whatToLookFor: "Regional listings.",
+            verificationSteps: ["Verify the registry entry"],
+          },
+        ],
+      }),
+    }));
+    const run2 = await discover(owner, projectId, {
+      body: { count: 1, instructions: "Search direction: traditional craft" },
+    });
+    expect(run2.status).toBe(201);
+    // Only the requested number of leads is persisted and returned.
+    expect(run2.body.data.suggestions).toHaveLength(1);
+    expect(run2.body.data.suggestions[0]!.discoveryRunId).toBe(run2.body.data.runId);
+    expect(run2.body.data.suggestions[0]!.title).toBe("Craft ethnographies");
+
+    // The two runs never mix: run 1's leads and run 2's lead stay separate.
+    const run1View = await api<{ data: SuggestionBody[]; meta: { total: number } }>(
+      owner.jar,
+      "GET",
+      `/api/projects/${projectId}/references/discover?discoveryRunId=${run1Id}`,
+    );
+    expect(run1View.status).toBe(200);
+    expect(run1View.body.meta.total).toBe(2);
+    expect(run1View.body.data.every((s) => s.discoveryRunId === run1Id)).toBe(true);
+
+    const run2View = await api<{ data: SuggestionBody[]; meta: { total: number } }>(
+      owner.jar,
+      "GET",
+      `/api/projects/${projectId}/references/discover?discoveryRunId=${run2.body.data.runId}`,
+    );
+    expect(run2View.status).toBe(200);
+    expect(run2View.body.meta.total).toBe(1);
+    expect(run2View.body.data[0]!.discoveryRunId).toBe(run2.body.data.runId);
+
+    // The unscoped history still holds every run's leads (nothing deleted).
+    const history = await api<{ data: SuggestionBody[]; meta: { total: number } }>(
+      owner.jar,
+      "GET",
+      `/api/projects/${projectId}/references/discover?pageSize=100`,
+    );
+    expect(history.status).toBe(200);
+    expect(history.body.meta.total).toBe(3);
+
+    // The runs endpoint lists runs newest-first with per-run counts and the
+    // recorded search direction so the UI can rebuild the latest run's view.
+    const runs = await api<{
+      data: {
+        runs: Array<{
+          id: string;
+          discoveryRunId: string;
+          searchKeywords: string[];
+          instructions: string | null;
+          requestedCount: number | null;
+          suggestionCount: number;
+        }>;
+        hasMore: boolean;
+      };
+    }>(owner.jar, "GET", `/api/projects/${projectId}/references/discover/runs`);
+    expect(runs.status).toBe(200);
+    expect(runs.body.data.hasMore).toBe(false);
+    expect(runs.body.data.runs.map((r) => r.discoveryRunId)).toEqual([run2.body.data.runId, run1Id]);
+    expect(runs.body.data.runs[0]).toMatchObject({
+      instructions: "Search direction: traditional craft",
+      requestedCount: 1,
+      suggestionCount: 1,
+    });
+    expect(runs.body.data.runs[1]).toMatchObject({
+      instructions: "Search direction: stick ps/pc",
+      requestedCount: 2,
+      suggestionCount: 2,
+    });
+
+    // A viewer may read runs (content:read) but an outsider cannot.
+    const viewer = await registerUser("ri-disc-runs-viewer");
+    await addMember(owner, projectId, viewer.id, "viewer");
+    expect((await api(viewer.jar, "GET", `/api/projects/${projectId}/references/discover/runs`)).status).toBe(200);
+    const outsider = await registerUser("ri-disc-runs-outsider");
+    expect((await api(outsider.jar, "GET", `/api/projects/${projectId}/references/discover/runs`)).status).toBe(404);
+    expect((await api(outsider.jar, "GET", `/api/projects/${projectId}/references/discover?discoveryRunId=${run1Id}`)).status).toBe(404);
+  });
+
   // -------------------------------------------------------------------------
   // Transformation opportunities
   // -------------------------------------------------------------------------

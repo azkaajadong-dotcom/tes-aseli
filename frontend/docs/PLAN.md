@@ -45,7 +45,6 @@
 | `/studio`, `/discover`, `/lineage`, `/evaluation`, `/blueprint` | Module shortcuts → open the module for the current project (or pick one) | app |
 | `/community` · `/community/[entryId]` | Community Feed · Project Showcase | app |
 | `/profile` · `/notifications` · `/settings` · `/search` | Profile · Notifications · Settings · Search Results | app |
-| `/dev/seed` | Test helper: creates a local session with the sample project | dev |
 
 ## 4. Design system
 

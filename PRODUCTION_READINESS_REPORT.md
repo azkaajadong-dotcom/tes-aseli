@@ -82,7 +82,7 @@ each with its own root directory:
 |---|---|
 | Supabase session cookies were not `HttpOnly` | **Fixed** — `sessionCookieOptions()` in `backend/src/lib/supabase/cookie-options.ts` sets `httpOnly: true`, `sameSite: "lax"`, `path: "/"`, and `secure: true` when `NODE_ENV=production` (override `SESSION_COOKIE_SECURE` for local http). Applied in `createSupabaseServerClient()` and `src/proxy.ts`. Verified: login → `Set-Cookie: … HttpOnly; SameSite=lax`; login/session/reload/logout flow passes. No browser Supabase client exists, so HttpOnly is safe. |
 | BFF forwarded browser-supplied `X-Forwarded-For` verbatim (spoofable per-IP rate-limit bucket on a public backend) | **Fixed** — on Vercel (`VERCEL=1`) the BFF forwards the platform-set `x-real-ip` (fallback: first `x-forwarded-for` entry) instead of the raw header; local/E2E behavior unchanged. |
-| `/dev/seed` auto-created a known test account (`e2e@karsavena.test`) on any backend | **Fixed** — route is `notFound()` unless `KARSAVENA_ENABLE_DEV_SEED=1` (server-only; set in local `.env.local`, unset in prod/preview). |
+| `/dev/seed` auto-created a known test account (`e2e@karsavena.test`) on any backend | **Fixed** — `/dev/seed` (and its hardcoded test credentials) was removed from the app entirely; no seed route exists in the production build. E2E tests register throwaway accounts via the public API. |
 | Frontend had no security headers | **Fixed** — `frontend/next.config.ts` adds `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, CSP (`'unsafe-eval'` only in dev for React). `poweredByHeader: false`. Verified on production build. |
 | Backend CSP blocked React dev `eval` (internal UI) | **Fixed** — same dev-only `'unsafe-eval'`; production CSP unchanged/strict. |
 | Session-hint cookie lacked `Secure` in production | **Fixed** — `Secure` added when `NODE_ENV=production`. |
@@ -102,8 +102,9 @@ each with its own root directory:
 - **Node**: both `package.json` `engines.node = "26.x"` (Vercel maps `26.x` to
   the latest Node 26; Node 26.15.1 is current LTS).
 - **Environment variables**: complete audit in `PRODUCTION_ENVIRONMENT.md`.
-  New: `SESSION_COOKIE_SECURE` (optional), `KARSAVENA_ENABLE_DEV_SEED`
-  (dev-only), frontend `.env.example` added.
+  New: `SESSION_COOKIE_SECURE` (optional), frontend `.env.example` added.
+  (`KARSAVENA_ENABLE_DEV_SEED` was removed together with the `/dev/seed`
+  route.)
 - **Git**: working tree contains the restructured `backend/` + `frontend/`
   as uncommitted changes (356 changed entries). `git add -n .` shows only
   `.env.example` files (no secrets). **Not committed or pushed** — awaiting

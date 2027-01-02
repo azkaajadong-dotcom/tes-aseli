@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState, type FormEvent } from "react";
+import { safeHttpUrl } from "@/lib/url";
 import Link from "next/link";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, OriginBadge, Select, Textarea } from "@/components/ui";
 import { apiFetch, errorMessage, newIdempotencyKey, postWithIdempotency } from "@/lib/ui/api";
@@ -281,10 +282,10 @@ export function ReferencesTab({
               {titleCase(ref.sourceType)}
               {ref.author ? ` · ${ref.author}` : ""}
               {ref.publication ? ` · ${ref.publication}` : ""}
-              {ref.sourceUrl ? (
+              {safeHttpUrl(ref.sourceUrl) ? (
                 <>
                   {" · "}
-                  <a href={ref.sourceUrl} target="_blank" rel="noreferrer noopener" className="text-sky-700 underline dark:text-sky-300">
+                  <a href={safeHttpUrl(ref.sourceUrl)!} target="_blank" rel="noreferrer noopener" className="text-sky-700 underline dark:text-sky-300">
                     source link
                   </a>
                 </>

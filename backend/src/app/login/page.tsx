@@ -5,8 +5,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Alert, Button, Field, Input } from "@/components/ui";
 import { apiFetch, errorMessage } from "@/lib/ui/api";
 import { useSession } from "@/components/session-provider";
+import { safeNextPath } from "@/lib/auth/safe-next";
 
 type Mode = "login" | "register";
+
 
 function LoginForm() {
   const router = useRouter();
@@ -20,12 +22,11 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const rawNext = searchParams.get("next");
-  // Only allow same-origin relative paths ("/projects/...") so a crafted
-  // ?next= cannot redirect to another origin (open redirect). Protocol-relative
-  // ("//evil.example") and absolute URLs fall back to /projects.
-  const next =
-    rawNext && /^\/(?!\/)/.test(rawNext) && !rawNext.includes("\\") ? rawNext : "/projects";
+  // Only same-origin relative paths ("/projects/...") are accepted so a crafted
+  // ?next= cannot redirect to another origin: protocol-relative ("//host"),
+  // backslash ("/\\host"), control characters and absolute URLs fall back to
+  // /projects. Auth routes are rejected to avoid a redirect loop.
+  const next = safeNextPath(searchParams.get("next"));
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();

@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Local-only working directories (screenshots, Playwright artifacts):
+    ".shots/**",
+    ".e2e-results/**",
+    "playwright-report/**",
   ]),
 ]);
 

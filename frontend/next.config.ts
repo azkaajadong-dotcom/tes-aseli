@@ -14,6 +14,9 @@ import createNextIntlPlugin from "next-intl/plugin";
 const isDev = process.env.NODE_ENV !== "production";
 const scriptSrc = isDev ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'" : "script-src 'self' 'unsafe-inline'";
 const securityHeaders = [
+  // HSTS: Vercel also sends this at the edge; declared here so the policy is
+  // versioned with the app (2 years, includeSubDomains, preload).
+  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
